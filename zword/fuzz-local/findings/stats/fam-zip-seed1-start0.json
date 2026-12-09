@@ -1,0 +1,13 @@
+{
+  "cases": 336663,
+  "classes": {
+    "ok": 336663
+  },
+  "finished": true,
+  "seconds": 109.615821071,
+  "seed": 1,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-zip",
+  "unique": {}
+}

@@ -1,0 +1,8 @@
+class: panic
+target: firmware
+key: src/kernel_symbols.rs:680:21
+input: 12288 bytes, minimised to 216 bytes
+origin: zfuzz gen --target firmware --seed 1 --iter 4503 [--corpus DIR]... OUT   (derived from seed `fileset:macho-fileset`)
+reproduce: zfuzz repro --target firmware --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/firmware-dadf26d15980d448/min.bin
+
+attempt to add with overflow at src/kernel_symbols.rs:680:21

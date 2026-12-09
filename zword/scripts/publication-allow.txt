@@ -1,0 +1,30 @@
+# Reviewed findings of scripts/publication_check.py: `category:path-glob`, one per line.
+# Every entry needs a reason. Decisions are recorded in benchmarks/results/RIGHTS-AUDIT.md.
+#
+# Never allow user-path, host-name, email, private-subject or proprietary-listing for a
+# directory: those categories must stay at zero findings, or carry one entry per reviewed file.
+
+# Benchmark and test files named after a proprietary analysis subject (pe-x64-ntdll.dll.json,
+# ps5-preview, ...). They hold counts, timings, hashes, addresses and verdicts; listings of
+# those subjects were moved private or redacted (RIGHTS-AUDIT.md, "Rules applied").
+proprietary-subject-path:benchmarks/**
+proprietary-subject-path:docs/**
+proprietary-subject-path:tests/**
+
+# Other tools' result records under benchmarks/results (Ghidra, Borer, radare2, ...). Their
+# listings of proprietary inputs were moved private or redacted; numbers and verdicts stay.
+other-tool-output-path:benchmarks/results/**
+
+# Vendor and tool names, paths and version strings in kept benchmark records, harness code and
+# notes (one hit per label and file). Code listings are checked separately by
+# proprietary-listing, which has no directory-wide entry.
+proprietary-content:benchmarks/**
+proprietary-content:tests/fixtures/**
+
+# Reviewed single files (one entry per file).
+# Line 59: zword output for the repository's own C++ fixture (hier.cpp, tests/fixtures/classes);
+# the proprietary name in the table above it is a different row.
+proprietary-listing:benchmarks/results/cpp-batch10/NOTES.md
+# Line 57: about eight llvm-objdump lines of an Apple dylib jump table, kept as de minimis
+# (RIGHTS-AUDIT.md, "Kept on purpose").
+proprietary-listing:benchmarks/results/macho-batch9/NOTES.md

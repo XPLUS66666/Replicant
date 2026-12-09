@@ -1,0 +1,40 @@
+class: timeout
+target: firmware
+key: read_pointer@kernelcache.rs < pointer_target@kernelcache.rs < code_pointer@kernelcache.rs
+input: 4096 bytes, minimised to 416 bytes
+origin: zfuzz gen --target firmware --seed 2 --iter 105241 [--corpus DIR]... OUT   (derived from seed `macho:macho-arm64-unencrypted-info`)
+reproduce: zfuzz repro --target firmware --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/timeout/firmware-8bc3e029ab8304a3/min.bin
+
+no answer within 10s
+2 (Thread 0x70d5b55ff6c0 (LWP 1671133) "zcase"):
+#0  0x00005f7dda52515b in read_pointer () at src/kernelcache.rs:919
+#1  0x00005f7dda524deb in pointer_target () at src/kernelcache.rs:924
+#2  code_pointer () at src/kernelcache.rs:933
+#3  0x00005f7dd9fac4b8 in probe_sysent () at src/kernel_symbols.rs:1582
+#4  0x00005f7dda50fde6 in {closure#0} () at src/kernel_symbols.rs:863
+#5  for_each_candidate_slot<zword::kernel_symbols::{impl#3}::find_sysent::{closure_env#0}> () at src/kernelcache.rs:978
+#6  0x00005f7dd9fadf21 in find_sysent () at src/kernel_symbols.rs:857
+#7  analyze () at src/kernel_symbols.rs:1891
+#8  0x00005f7dd9fac932 in analyze_cached () at src/kernel_symbols.rs:2089
+#9  0x00005f7dda53b235 in query () at src/kernel_query.rs:273
+#10 0x00005f7dd9a54f4f in firmware () at src/targets.rs:772
+#11 0x00005f7dd9b31502 in {closure#0} () at src/main.rs:285
+#12 call_once<zfuzz::run_case::{closure#0}::{closure_env#0}, ()> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/ops/function.rs:250
+#13 call_once<core::result::Result<(), alloc::string::String>, zfuzz::run_case::{closure#0}::{closure_env#0}> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/panic/unwind_safe.rs:275
+#14 do_call<core::panic::unwind_safe::AssertUnwindSafe<zfuzz::run_case::{closure#0}::{closure_env#0}>, core::result::Result<(), alloc::string::String>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panicking.rs:573
+#15 catch_unwind<core::result::Result<(), alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<zfuzz::run_case::{closure#0}::{closure_env#0}>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panicking.rs:541
+#16 catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<zfuzz::run_case::{closure#0}::{closure_env#0}>, core::result::Result<(), alloc::string::String>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panic.rs:359
+#17 {closure#0} () at src/main.rs:285
+#18 __rust_begin_short_backtrace<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/sys/backtrace.rs:166
+#19 0x00005f7dd9b266a7 in {closure#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/thread/lifecycle.rs:70
+#20 call_once<core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>, std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/panic/unwind_safe.rs:275
+#21 do_call<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>>, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panicking.rs:573
+#22 catch_unwind<core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panicking.rs:541
+#23 catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>>, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panic.rs:359
+#24 {closure#1}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/thread/lifecycle.rs:68
+#25 call_once<std::thread::lifecycle::spawn_unchecked::{closure_env#1}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>, ()> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/ops/function.rs:250
+#26 0x00005f7dda9eaacf in alloc::boxed::{impl#31}::call_once<(), (dyn core::ops::function::FnOnce<(), Output=()> + core::marker::Send), alloc::alloc::Global> () at library/alloc/src/boxed.rs:2395
+#27 std::sys::thread::unix::{impl#2}::new::thread_start () at library/std/src/sys/thread/unix.rs:127
+#28 0x000070d5b569cb64 in start_thread (arg=<optimized out>) at ./nptl/pthread_create.c:447
+#29 0x000070d5b5729e8c in clone3 () at ../sysdeps/unix/sysv/linux/x86_64/clone3.S:78
+

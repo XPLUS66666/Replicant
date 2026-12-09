@@ -1,0 +1,9 @@
+class: timeout
+target: session
+key: unknown
+input: 50000 bytes, minimised to 49659 bytes
+origin: zfuzz gen --target session --seed 1 --iter 33338 [--corpus DIR]... OUT   (derived from seed `fixture:lld-arm64-chained.dylib`)
+reproduce: zfuzz repro --target session --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/timeout/session-999fdb78015ba60a/min.bin
+
+no answer within 10s
+

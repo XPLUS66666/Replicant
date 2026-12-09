@@ -1,0 +1,13 @@
+{
+  "cases": 166757,
+  "classes": {
+    "ok": 166757
+  },
+  "finished": true,
+  "seconds": 109.654765665,
+  "seed": 1,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-descriptor_views",
+  "unique": {}
+}

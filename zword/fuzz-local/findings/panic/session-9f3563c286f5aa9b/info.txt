@@ -1,0 +1,8 @@
+class: panic
+target: session
+key: /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/num/mod.rs:1327:5
+input: 36832 bytes
+origin: zfuzz gen --target session --seed 1 --iter 217938 [--corpus DIR]... OUT   (derived from seed `fixture:hier-macho-O2.dylib`)
+reproduce: zfuzz repro --target session --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/session-9f3563c286f5aa9b/input.bin
+
+attempt to add with overflow at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/num/mod.rs:1327:5

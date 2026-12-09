@@ -1,0 +1,8 @@
+class: panic
+target: firmware
+key: src/sep.rs:313:24
+input: 2807 bytes, minimised to 416 bytes
+origin: zfuzz gen --target firmware --seed 1 --iter 9858 [--corpus DIR]... OUT   (derived from seed `macho:macho-arm64-fairplay`)
+reproduce: zfuzz repro --target firmware --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/firmware-5957ec14494265bb/min.bin
+
+attempt to add with overflow at src/sep.rs:313:24

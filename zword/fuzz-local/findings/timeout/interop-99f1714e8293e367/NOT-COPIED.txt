@@ -1,0 +1,2 @@
+min.bin not copied: 106267 bytes
+input.bin not copied: 800129 bytes

@@ -1,0 +1,8 @@
+class: panic
+target: native
+key: src/macho_fixups.rs:1896:8
+input: 36832 bytes, minimised to 32832 bytes
+origin: zfuzz gen --target native --seed 1 --iter 1173578 [--corpus DIR]... OUT   (derived from seed `fixture:hier-macho-O2.dylib`)
+reproduce: zfuzz repro --target native --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/native-1fd27e0019d36ef4/min.bin
+
+attempt to add with overflow at src/macho_fixups.rs:1896:8

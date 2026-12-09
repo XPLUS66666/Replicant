@@ -1,0 +1,8 @@
+class: panic
+target: session
+key: src/macho_fixups.rs:1896:8
+input: 36832 bytes
+origin: zfuzz gen --target session --seed 1 --iter 131820 [--corpus DIR]... OUT   (derived from seed `fixture:hier-macho-O2.dylib`)
+reproduce: zfuzz repro --target session --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/session-a5af04de7c0945d3/input.bin
+
+attempt to add with overflow at src/macho_fixups.rs:1896:8

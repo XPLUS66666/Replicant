@@ -1,0 +1,29 @@
+{
+  "cases": 1456814,
+  "classes": {
+    "ok": 1456786,
+    "panic": 28
+  },
+  "finished": true,
+  "seconds": 2400.755282629,
+  "seed": 1,
+  "slow_iterations": [
+    [
+      74083,
+      4190169
+    ],
+    [
+      86441,
+      6079970
+    ],
+    [
+      171052,
+      3554705
+    ]
+  ],
+  "start": 0,
+  "target": "real",
+  "unique": {
+    "real|panic|/root/zfuzz/src/src/discovery.rs:2335:21": 28
+  }
+}

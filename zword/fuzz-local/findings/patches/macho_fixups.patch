@@ -1,0 +1,16 @@
+diff --git a/src/macho_fixups.rs b/src/macho_fixups.rs
+index b933d4fe..3b909bed 100644
+--- a/src/macho_fixups.rs
++++ b/src/macho_fixups.rs
+@@ -1893,7 +1893,10 @@ fn opcode_location(
+         "offset 0x{offset:x} is outside segment {}",
+         segment.name
+     );
+-    Ok(segment.vmaddr + offset)
++    segment
++        .vmaddr
++        .checked_add(offset)
++        .with_context(|| format!("offset 0x{offset:x} of segment {} overflows", segment.name))
+ }
+ 
+ fn push_fixup(table: &mut FixupTable, fixup: Fixup) -> Result<()> {

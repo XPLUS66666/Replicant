@@ -1,0 +1,13 @@
+{
+  "cases": 122912,
+  "classes": {
+    "ok": 122912
+  },
+  "finished": true,
+  "seconds": 109.769984091,
+  "seed": 1,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-artifact_dispatch",
+  "unique": {}
+}

@@ -1,0 +1,56 @@
+diff --git a/src/classes/itanium.rs b/src/classes/itanium.rs
+index 69ab0a7c..b62c03ac 100644
+--- a/src/classes/itanium.rs
++++ b/src/classes/itanium.rs
+@@ -86,25 +86,46 @@ pub(super) fn mingw_pseudo_relocations(data: &mut Data, symbols: &Symbols, base:
+     }
+     let mut found = Vec::new();
+     for (start, bytes) in &data.blocks {
+-        let first = start.next_multiple_of(4);
+-        let end = start + bytes.len() as u64;
++        // Block addresses come from the section table: a block may sit at
++        // the top of the address space.
++        let (Some(first), Some(end)) = (
++            start.checked_next_multiple_of(4),
++            start.checked_add(bytes.len() as u64),
++        ) else {
++            continue;
++        };
+         let mut at = first;
+-        while at + 24 <= end {
++        // `at + 24 <= end` holds inside the loop, so `at + n` for n <= 24
++        // cannot overflow there.
++        while at
++            .checked_add(24)
++            .is_some_and(|header_end| header_end <= end)
++        {
+             if data.u32(at) == Some(0) && data.u32(at + 4) == Some(0) && data.u32(at + 8) == Some(1)
+             {
+                 let mut row = at + 12;
+                 let mut rows = 0;
+                 while rows < 1_000_000 {
++                    if row.checked_add(12).is_none() {
++                        break;
++                    }
+                     let (Some(sym), Some(target), Some(flags)) =
+                         (data.u32(row), data.u32(row + 4), data.u32(row + 8))
+                     else {
+                         break;
+                     };
+-                    let Some(slot_name) = symbols.imports.get(&(base + u64::from(sym))) else {
++                    // The image base is a header field: base + RVA may not fit.
++                    let (Some(import), Some(slot)) = (
++                        base.checked_add(u64::from(sym)),
++                        base.checked_add(u64::from(target)),
++                    ) else {
++                        break;
++                    };
++                    let Some(slot_name) = symbols.imports.get(&import) else {
+                         break;
+                     };
+                     if flags & 0xff == 64 {
+-                        found.push((base + u64::from(target), slot_name.to_owned()));
++                        found.push((slot, slot_name.to_owned()));
+                     }
+                     row += 12;
+                     rows += 1;

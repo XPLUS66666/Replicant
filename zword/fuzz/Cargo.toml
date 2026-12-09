@@ -1,0 +1,338 @@
+# cargo-fuzz targets for the zword parsers. This crate is deliberately not a
+# member of the root workspace: libFuzzer does not link on windows-gnu, and
+# the default build must not depend on it. See README.md.
+[package]
+name = "zword-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# An empty table keeps this package out of any enclosing workspace.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+zword = { path = ".." }
+# The shared corpus builders and checks in ../tests/common use these.
+anyhow = "1.0"
+axum = "0.8"
+base64 = "0.22"
+flate2 = "1.1"
+lzfse_rust = "0.2.1"
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-io", "transport-streamable-http-server"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+unicode-properties = "=0.1.4"
+zip = { version = "9.7", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["dir", "resource"] }
+
+[profile.release]
+debug = 1
+# Arithmetic overflow is a defect class the parsers must not have.
+overflow-checks = true
+debug-assertions = true
+
+[[bin]]
+name = "deep_mcp_transport"
+path = "fuzz_targets/deep_mcp_transport.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_cli_paths"
+path = "fuzz_targets/deep_cli_paths.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_store_fault"
+path = "fuzz_targets/deep_store_fault.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf"
+path = "fuzz_targets/elf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "go_pclntab"
+path = "fuzz_targets/go_pclntab.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pe"
+path = "fuzz_targets/pe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "managed_pe"
+path = "fuzz_targets/managed_pe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macho"
+path = "fuzz_targets/macho.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fat_macho"
+path = "fuzz_targets/fat_macho.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macho_fileset"
+path = "fuzz_targets/macho_fileset.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dyld_cache"
+path = "fuzz_targets/dyld_cache.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zip"
+path = "fuzz_targets/zip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jvm_archive"
+path = "fuzz_targets/jvm_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "img4"
+path = "fuzz_targets/img4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dmg"
+path = "fuzz_targets/dmg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dmg_block_map"
+path = "fuzz_targets/dmg_block_map.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hfs"
+path = "fuzz_targets/hfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apfs"
+path = "fuzz_targets/apfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slb2"
+path = "fuzz_targets/slb2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dex"
+path = "fuzz_targets/dex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jvm_class"
+path = "fuzz_targets/jvm_class.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wasm"
+path = "fuzz_targets/wasm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "descriptor_views"
+path = "fuzz_targets/descriptor_views.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "artifact_dispatch"
+path = "fuzz_targets/artifact_dispatch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dyld_split"
+path = "fuzz_targets/dyld_split.rs"
+test = false
+doc = false
+bench = false
+
+# The whole-pipeline targets of fuzz-local/src/targets.rs (one-call session,
+# decompile, debug info, demanglers, interop importers, firmware readers,
+# instruction decoders), compiled from that file so the std-only harness
+# and libFuzzer run the same code.
+
+[[bin]]
+name = "deep_native"
+path = "fuzz_targets/deep_native.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_session"
+path = "fuzz_targets/deep_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_preview"
+path = "fuzz_targets/deep_preview.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_debuginfo"
+path = "fuzz_targets/deep_debuginfo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_demangle"
+path = "fuzz_targets/deep_demangle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_interop"
+path = "fuzz_targets/deep_interop.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_firmware"
+path = "fuzz_targets/deep_firmware.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_decode"
+path = "fuzz_targets/deep_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_store"
+path = "fuzz_targets/deep_store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_leb"
+path = "fuzz_targets/deep_leb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_types_debug_elf"
+path = "fuzz_targets/deep_types_debug_elf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_lzfse"
+path = "fuzz_targets/deep_lzfse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_arm_decode"
+path = "fuzz_targets/deep_arm_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_xml_plist"
+path = "fuzz_targets/deep_xml_plist.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_source_rust"
+path = "fuzz_targets/deep_source_rust.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_zip_member"
+path = "fuzz_targets/deep_zip_member.rs"
+test = false
+doc = false
+bench = false

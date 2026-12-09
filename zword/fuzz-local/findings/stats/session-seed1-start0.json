@@ -1,0 +1,130 @@
+{
+  "cases": 515032,
+  "classes": {
+    "mem": 1,
+    "ok": 514999,
+    "oom": 4,
+    "panic": 15,
+    "timeout": 13
+  },
+  "finished": true,
+  "seconds": 2401.14889413,
+  "seed": 1,
+  "slow_iterations": [
+    [
+      25858,
+      3744274
+    ],
+    [
+      25908,
+      3142507
+    ],
+    [
+      25909,
+      3122142
+    ],
+    [
+      25833,
+      3896051
+    ],
+    [
+      30669,
+      10000459
+    ],
+    [
+      32338,
+      6250382
+    ],
+    [
+      32349,
+      6084946
+    ],
+    [
+      32361,
+      4779749
+    ],
+    [
+      33338,
+      10000108
+    ],
+    [
+      40235,
+      10000213
+    ],
+    [
+      49553,
+      3688101
+    ],
+    [
+      49517,
+      3843249
+    ],
+    [
+      49554,
+      3701097
+    ],
+    [
+      79522,
+      10000326
+    ],
+    [
+      99871,
+      10001419
+    ],
+    [
+      157785,
+      10000237
+    ],
+    [
+      169921,
+      8016377
+    ],
+    [
+      290985,
+      10000378
+    ],
+    [
+      292739,
+      10000187
+    ],
+    [
+      361000,
+      10000087
+    ],
+    [
+      366050,
+      10000301
+    ],
+    [
+      380066,
+      10000313
+    ],
+    [
+      399319,
+      10000158
+    ],
+    [
+      403795,
+      10002561
+    ],
+    [
+      408199,
+      2036685
+    ]
+  ],
+  "start": 0,
+  "target": "session",
+  "unique": {
+    "session|mem|peak-live-heap": 1,
+    "session|oom|zword::native_view::{impl#2}::resolve_in_store::{closure_env#2}": 4,
+    "session|panic|/root/zfuzz/src/src/classes.rs:590:23": 1,
+    "session|panic|/root/zfuzz/src/src/classes/itanium.rs:103:64": 3,
+    "session|panic|/root/zfuzz/src/src/classes/itanium.rs:210:46": 1,
+    "session|panic|/root/zfuzz/src/src/discovery.rs:2335:21": 6,
+    "session|panic|/root/zfuzz/src/src/macho_fixups.rs:1896:8": 2,
+    "session|panic|/root/zfuzz/src/src/unwind_fragments.rs:277:24": 1,
+    "session|panic|/rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/num/mod.rs:1327:5": 1,
+    "session|timeout|unknown": 12,
+    "session|timeout|zword::native_view::{impl#2}::resolve_in_store::{closure_env#2}": 1
+  }
+}

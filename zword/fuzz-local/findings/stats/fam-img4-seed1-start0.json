@@ -1,0 +1,13 @@
+{
+  "cases": 409102,
+  "classes": {
+    "ok": 409102
+  },
+  "finished": true,
+  "seconds": 109.833108826,
+  "seed": 1,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-img4",
+  "unique": {}
+}

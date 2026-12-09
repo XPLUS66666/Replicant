@@ -1,0 +1,60 @@
+class: oom
+target: session
+key: layout_with@coff_obj.rs < layout@coff_obj.rs < object_layout_snapshot@image.rs
+input: 50000 bytes, minimised to 1614 bytes
+origin: zfuzz gen --target session --seed 2 --iter 223924 [--corpus DIR]... OUT   (derived from seed `fixture:lld-arm64-chained.dylib`)
+reproduce: zfuzz repro --target session --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/oom/session-b6545b042f9ae5b4/min.bin
+
+worker died: Some(ExitStatus(unix_wait_status(134)))
+memory allocation of 3537362103 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+--- gdb ---
+#0  __pthread_kill_implementation (no_tid=0, signo=6, threadid=<optimized out>) at ./nptl/pthread_kill.c:44
+#1  __pthread_kill_internal (signo=6, threadid=<optimized out>) at ./nptl/pthread_kill.c:78
+#2  __GI___pthread_kill (threadid=<optimized out>, signo=signo@entry=6) at ./nptl/pthread_kill.c:89
+#3  0x00007ffff7c4527e in __GI_raise (sig=sig@entry=6) at ../sysdeps/posix/raise.c:26
+#4  0x00007ffff7c288ff in __GI_abort () at ./stdlib/abort.c:79
+#5  0x0000555556da550a in std::sys::pal::unix::abort_internal () at library/std/src/sys/pal/unix/mod.rs:300
+#6  0x0000555556da27d9 in std::process::abort () at library/std/src/process.rs:2639
+#7  0x0000555556d8570c in std::alloc::rust_oom::{closure#0} () at library/std/src/alloc.rs:449
+#8  0x0000555556d7dad9 in std::sys::backtrace::__rust_end_short_backtrace<std::alloc::rust_oom::{closure_env#0}, !> () at library/std/src/sys/backtrace.rs:182
+#9  0x0000555556da264a in std::alloc::rust_oom () at library/std/src/alloc.rs:444
+#10 0x0000555556d865c3 in std::alloc::_::__rust_alloc_error_handler () at library/std/src/alloc.rs:443
+#11 0x0000555556dbc83d in alloc::alloc::handle_alloc_error::rt_error () at library/alloc/src/alloc.rs:678
+#12 alloc::alloc::handle_alloc_error () at library/alloc/src/alloc.rs:684
+#13 0x0000555556dbc852 in alloc::raw_vec::handle_error () at library/alloc/src/raw_vec/mod.rs:929
+#14 0x0000555556b2816f in layout_with () at src/coff_obj.rs:853
+#15 0x0000555556b2bbbf in layout () at src/coff_obj.rs:267
+#16 0x0000555555f3386d in object_layout_snapshot () at src/image.rs:7753
+#17 0x000055555628fce0 in resolve_with<zword::native_view::{impl#2}::resolve_in_store::{closure_env#2}> () at src/native_view.rs:273
+#18 resolve<zword::native_view::{impl#2}::resolve_in_store::{closure_env#2}> () at src/native_view.rs:190
+#19 resolve_in_store () at src/native_view.rs:181
+#20 0x0000555555e9bcdb in {closure#0}<(), zfuzz::targets::interop_text::{closure_env#1}> () at src/targets.rs:345
+#21 open_image<zfuzz::targets::with_session::{closure#0}::{closure_env#0}<(), zfuzz::targets::interop_text::{closure_env#1}>> () at src/lookup.rs:638
+#22 0x0000555555e08f79 in {closure#0}<(), zfuzz::targets::session::{closure_env#0}> () at src/targets.rs:344
+#23 0x0000555556bad847 in image () at src/onecall.rs:999
+#24 0x0000555556bae602 in functions () at src/onecall.rs:1104
+#25 0x0000555556bad99f in prepare () at src/onecall.rs:1324
+#26 0x0000555555e0d97c in {closure#0} () at src/targets.rs:370
+#27 with_session<(), zfuzz::targets::session::{closure_env#0}> () at src/targets.rs:353
+#28 session () at src/targets.rs:369
+#29 0x0000555555eef502 in {closure#0} () at src/main.rs:285
+#30 call_once<zfuzz::run_case::{closure#0}::{closure_env#0}, ()> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/ops/function.rs:250
+#31 call_once<core::result::Result<(), alloc::string::String>, zfuzz::run_case::{closure#0}::{closure_env#0}> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/panic/unwind_safe.rs:275
+#32 do_call<core::panic::unwind_safe::AssertUnwindSafe<zfuzz::run_case::{closure#0}::{closure_env#0}>, core::result::Result<(), alloc::string::String>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panicking.rs:573
+#33 catch_unwind<core::result::Result<(), alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<zfuzz::run_case::{closure#0}::{closure_env#0}>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panicking.rs:541
+#34 catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<zfuzz::run_case::{closure#0}::{closure_env#0}>, core::result::Result<(), alloc::string::String>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panic.rs:359
+#35 {closure#0} () at src/main.rs:285
+#36 __rust_begin_short_backtrace<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/sys/backtrace.rs:166
+#37 0x0000555555ee46a7 in {closure#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/thread/lifecycle.rs:70
+#38 call_once<core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>, std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/panic/unwind_safe.rs:275
+#39 do_call<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>>, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panicking.rs:573
+#40 catch_unwind<core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panicking.rs:541
+#41 catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>>, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/panic.rs:359
+#42 {closure#1}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std/src/thread/lifecycle.rs:68
+#43 call_once<std::thread::lifecycle::spawn_unchecked::{closure_env#1}<zfuzz::run_case::{closure_env#0}, core::result::Result<core::result::Result<(), alloc::string::String>, alloc::boxed::Box<(dyn core::any::Any + core::marker::Send), alloc::alloc::Global>>>, ()> () at /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/ops/function.rs:250
+#44 0x0000555556da8acf in alloc::boxed::{impl#31}::call_once<(), (dyn core::ops::function::FnOnce<(), Output=()> + core::marker::Send), alloc::alloc::Global> () at library/alloc/src/boxed.rs:2395
+#45 std::sys::thread::unix::{impl#2}::new::thread_start () at library/std/src/sys/thread/unix.rs:127
+#46 0x00007ffff7c9cb64 in start_thread (arg=<optimized out>) at ./nptl/pthread_create.c:447
+#47 0x00007ffff7d29e8c in clone3 () at ../sysdeps/unix/sysv/linux/x86_64/clone3.S:78

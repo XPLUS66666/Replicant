@@ -1,0 +1,25 @@
+{
+  "cases": 2291,
+  "classes": {
+    "ok": 2290,
+    "timeout": 1
+  },
+  "finished": false,
+  "seconds": 240.659653167,
+  "seed": 1,
+  "slow_iterations": [
+    [
+      1009,
+      10003818
+    ],
+    [
+      2178,
+      8973742
+    ]
+  ],
+  "start": 0,
+  "target": "interop",
+  "unique": {
+    "interop|timeout|unknown": 1
+  }
+}

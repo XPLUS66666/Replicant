@@ -1,0 +1,30 @@
+diff --git a/src/classes.rs b/src/classes.rs
+index 98c0009c..29f91137 100644
+--- a/src/classes.rs
++++ b/src/classes.rs
+@@ -437,9 +437,23 @@ impl Data {
+                 delta += chunk.len() as u64;
+                 bytes.extend_from_slice(&chunk);
+             }
+-            if !bytes.is_empty() {
+-                data.blocks.push((segment.address, bytes));
++            if bytes.is_empty() {
++                continue;
++            }
++            // A segment address is a header field. Every reader of a block
++            // computes `start + len` and rounds `start` up to a word, so a
++            // block that reaches the top of the address space is left out
++            // here rather than checked at each use.
++            if segment
++                .address
++                .checked_add(bytes.len() as u64)
++                .and_then(|end| end.checked_add(8))
++                .is_none()
++            {
++                data.complete = false;
++                continue;
+             }
++            data.blocks.push((segment.address, bytes));
+         }
+         data.blocks.sort_by_key(|(address, _)| *address);
+         // Overlapping blocks (sections inside segments) keep the first.

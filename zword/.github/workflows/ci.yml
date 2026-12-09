@@ -1,0 +1,234 @@
+name: CI
+
+# Every `uses:` is pinned to a full commit SHA; the comment names the tag or
+# branch it was taken from. Update a pin by resolving the new tag with
+# `git ls-remote https://github.com/<owner>/<repo> refs/tags/<tag>` (use the
+# `^{}` line for an annotated tag) and changing both.
+#
+# Pull request runs get a read-only token and no secrets. No job here uses
+# `pull_request_target` or references a secret.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  # Must equal `channel` in rust-toolchain.toml (checked by the toolchain job).
+  RUST_TOOLCHAIN: "1.98.1"
+
+jobs:
+  supply-chain:
+    name: supply chain
+    permissions:
+      contents: read
+    uses: ./.github/workflows/supply-chain.yml
+
+  toolchain:
+    name: toolchain pin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: rust-toolchain.toml, CI and release name one compiler
+        shell: bash
+        run: |
+          file=$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\(.*\)"/\1/p')
+          release=$(tr -d '\r' < .github/workflows/release.yml | sed -n 's/^  RELEASE_RUST_VERSION: "\(.*\)"/\1/p')
+          echo "rust-toolchain.toml: $file, ci.yml: $RUST_TOOLCHAIN, release.yml: $release"
+          if [[ -z "$file" || "$file" != "$RUST_TOOLCHAIN" || "$file" != "$release" ]]; then
+            echo "Pin the same Rust version in rust-toolchain.toml, ci.yml and release.yml." >&2
+            exit 1
+          fi
+
+  publication:
+    # Fails on personal paths, host names, e-mail addresses, private-use content and
+    # proprietary code listings that scripts/publication-allow.txt does not cover
+    # (benchmarks/results/RIGHTS-AUDIT.md, "Publication check").
+    name: publication check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13'
+      - run: python -m unittest scripts/test_publication_check.py
+      - run: python scripts/publication_check.py --summary-only --report publication-report.txt
+      - name: Full report on failure
+        if: failure()
+        run: cat publication-report.txt
+
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    # The lints set to "deny" in Cargo.toml ([lints.rust], [lints.clippy])
+    # are errors, so this job fails on them: unsafe code outside the five
+    # file-system FFI modules, unsafe operations without their own block,
+    # several unsafe-pointer lints, dbg!, todo! and unimplemented!. The
+    # unsafe modules are compiled per operating system, hence the matrix.
+    # Every other clippy finding is a warning: counted in the job summary,
+    # not failed on, until the tree is clean.
+    name: clippy (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: clippy
+      - name: Clippy (denied lints fail, other warnings counted)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --all-targets --locked --message-format=short 2>&1 | tee clippy.txt
+          count=$(grep -cE '^[^ ]+:[0-9]+:[0-9]+: warning' clippy.txt || true)
+          echo "clippy warnings on ${{ matrix.os }}: $count" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  msrv:
+    name: MSRV (rust-version in Cargo.toml)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Read rust-version
+        id: msrv
+        shell: bash
+        run: echo "version=$(tr -d '\r' < Cargo.toml | sed -n 's/^rust-version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: msrv
+      # `+` overrides rust-toolchain.toml, which names the release compiler.
+      - run: cargo +${{ steps.msrv.outputs.version }} check --all-targets --locked
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-latest is Apple silicon (arm64).
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-release
+          cache-on-failure: "true"
+      - name: Linux runner resources
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          date -u '+%Y-%m-%dT%H:%M:%SZ'
+          nproc
+          free -h
+          df -h / "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: cargo build --release --locked --all-targets -j 1
+      - name: Build (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: cargo build --release --locked --all-targets
+      - name: Test (Linux)
+        if: runner.os == 'Linux'
+        run: cargo test --release --locked --no-fail-fast -j 1
+      - name: Test (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: cargo test --release --locked --no-fail-fast
+      - name: Worker isolation hooks (debug Linux)
+        if: runner.os == 'Linux'
+        run: cargo test --locked --test worker_isolation -j 1
+      - name: Worker isolation hooks (debug Windows/macOS)
+        if: runner.os != 'Linux'
+        run: cargo test --locked --test worker_isolation
+      - name: Version reports the commit
+        shell: bash
+        run: |
+          cargo run --release --locked --bin zword -- --version
+          cargo run --release --locked --bin zword -- --version | grep -q "commit ${GITHUB_SHA:0:12}"
+      - name: Exploit mitigations of the built executables
+        shell: bash
+        run: |
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          python scripts/release_hardening.py check "target/release/zword$ext" "target/release/zword-mcp$ext"
+
+  hostile:
+    # The structured-mutation harness (tests/hostile_inputs.rs) and the store
+    # corruption tests at four times the default iteration count, with a seed
+    # that changes every run. Failing inputs are uploaded for reproduction.
+    name: hostile inputs
+    runs-on: ubuntu-latest
+    env:
+      ZWORD_HOSTILE_SCALE: "4"
+      ZWORD_HOSTILE_REPORT: ${{ github.workspace }}/hostile-report.txt
+      ZWORD_HOSTILE_FAILURES: ${{ github.workspace }}/hostile-failures
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-release
+      - name: Seed
+        shell: bash
+        run: echo "ZWORD_HOSTILE_SEED=${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
+      - name: Hostile inputs and store corruption
+        run: cargo test --release --locked --test hostile_inputs --test store_corruption
+      - name: Upload report and failing inputs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hostile-${{ github.run_id }}
+          path: |
+            hostile-report.txt
+            hostile-failures/
+          if-no-files-found: ignore

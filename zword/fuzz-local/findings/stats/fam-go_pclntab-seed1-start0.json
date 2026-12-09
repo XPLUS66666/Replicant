@@ -1,0 +1,22 @@
+{
+  "cases": 132254,
+  "classes": {
+    "ok": 132254
+  },
+  "finished": true,
+  "seconds": 109.786025462,
+  "seed": 1,
+  "slow_iterations": [
+    [
+      23798,
+      4718846
+    ],
+    [
+      23503,
+      6262957
+    ]
+  ],
+  "start": 0,
+  "target": "fam-go_pclntab",
+  "unique": {}
+}

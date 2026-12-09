@@ -1,0 +1,531 @@
+{
+  "source_revision": "acd8fe7bd6d88a4778730a3000cc0411de08d763",
+  "reference_measurement_sha256": "92af114c91555a8094c0eb450db4cbf30c90a8c8064cb0426f02db06d343b0ec",
+  "host": {
+    "os_version": "27.2.1",
+    "os_build": "26B8132",
+    "model": "Mac17,11",
+    "cpu": "Apple M5 Max"
+  },
+  "workers": 1,
+  "rounds_per_build_and_input": 8,
+  "executables": {
+    "plain": {
+      "version": "zword 0.1.0 (commit acd8fe7bd6d8, aarch64-apple-darwin)",
+      "sha256": "8945bffd68f8779282695312d55dcf60d16d8cd5f488acc5118c203468c38053"
+    },
+    "pgo": {
+      "version": "zword 0.1.0 (commit acd8fe7bd6d8, aarch64-apple-darwin)",
+      "sha256": "0590d49f245dc260780f51b81c19f0660f6e3d846bd52e9a90295879ac8bf3d7"
+    }
+  },
+  "targets": {
+    "ls": {
+      "slice_sha256": "6c1b760a3a81bc201c5b11f465a85ad5934bf176afd10bb56a02f745626b4284",
+      "identical_exports": {
+        "raw_export_sha256": "e69e7497bd4d7866eb1dad51dd1e878226e1eac81c976b6c26fef549c6ed7941",
+        "exported_rows": 133,
+        "coverage": {
+          "candidate_count": 133,
+          "complete": 131,
+          "partial": 2,
+          "failed": 0,
+          "unsupported": 0,
+          "pending": 0,
+          "discovery_status": "partial",
+          "unexplored_bytes": 1204
+        }
+      },
+      "order_by_round": [
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ]
+      ],
+      "trials": {
+        "plain": [
+          {
+            "wall_seconds": 0.13,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 18546688,
+            "peak_memory_footprint_bytes": 10797584
+          },
+          {
+            "wall_seconds": 0.13,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 15171584,
+            "peak_memory_footprint_bytes": 7389664
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 14974976,
+            "peak_memory_footprint_bytes": 7225872
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 14352384,
+            "peak_memory_footprint_bytes": 6455752
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 14729216,
+            "peak_memory_footprint_bytes": 6963704
+          },
+          {
+            "wall_seconds": 0.13,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 14336000,
+            "peak_memory_footprint_bytes": 6554080
+          },
+          {
+            "wall_seconds": 0.13,
+            "user_seconds": 0.06,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 16662528,
+            "peak_memory_footprint_bytes": 8929832
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 14696448,
+            "peak_memory_footprint_bytes": 6898120
+          }
+        ],
+        "pgo": [
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 14286848,
+            "peak_memory_footprint_bytes": 7406096
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 13008896,
+            "peak_memory_footprint_bytes": 6111664
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 14073856,
+            "peak_memory_footprint_bytes": 7209440
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 13795328,
+            "peak_memory_footprint_bytes": 6930912
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 13778944,
+            "peak_memory_footprint_bytes": 6930888
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 13942784,
+            "peak_memory_footprint_bytes": 7061960
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 13385728,
+            "peak_memory_footprint_bytes": 6554128
+          },
+          {
+            "wall_seconds": 0.12,
+            "user_seconds": 0.05,
+            "system_seconds": 0.01,
+            "peak_rss_bytes": 13959168,
+            "peak_memory_footprint_bytes": 6963704
+          }
+        ]
+      }
+    },
+    "sshd-session": {
+      "slice_sha256": "2587a38f40d829855d98d88caa497622ac64180846309d212d1c2a0fb215b85c",
+      "identical_exports": {
+        "raw_export_sha256": "a9cb93d92c4394a75f9ec9922792099ae02c17358fa1090a7c62d250be8892ef",
+        "exported_rows": 1584,
+        "coverage": {
+          "candidate_count": 1584,
+          "complete": 1503,
+          "partial": 81,
+          "failed": 0,
+          "unsupported": 0,
+          "pending": 0,
+          "discovery_status": "partial",
+          "unexplored_bytes": 11068
+        }
+      },
+      "order_by_round": [
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ]
+      ],
+      "trials": {
+        "plain": [
+          {
+            "wall_seconds": 1.56,
+            "user_seconds": 1.49,
+            "system_seconds": 0.09,
+            "peak_rss_bytes": 72204288,
+            "peak_memory_footprint_bytes": 29540904
+          },
+          {
+            "wall_seconds": 1.59,
+            "user_seconds": 1.52,
+            "system_seconds": 0.09,
+            "peak_rss_bytes": 86540288,
+            "peak_memory_footprint_bytes": 37045112
+          },
+          {
+            "wall_seconds": 1.54,
+            "user_seconds": 1.48,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 73744384,
+            "peak_memory_footprint_bytes": 32850448
+          },
+          {
+            "wall_seconds": 1.55,
+            "user_seconds": 1.49,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 72613888,
+            "peak_memory_footprint_bytes": 30818880
+          },
+          {
+            "wall_seconds": 1.55,
+            "user_seconds": 1.49,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 72286208,
+            "peak_memory_footprint_bytes": 29934096
+          },
+          {
+            "wall_seconds": 1.54,
+            "user_seconds": 1.48,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 70090752,
+            "peak_memory_footprint_bytes": 28394096
+          },
+          {
+            "wall_seconds": 1.56,
+            "user_seconds": 1.49,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 73875456,
+            "peak_memory_footprint_bytes": 32981472
+          },
+          {
+            "wall_seconds": 1.56,
+            "user_seconds": 1.5,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 70942720,
+            "peak_memory_footprint_bytes": 29098608
+          }
+        ],
+        "pgo": [
+          {
+            "wall_seconds": 1.5,
+            "user_seconds": 1.43,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 71368704,
+            "peak_memory_footprint_bytes": 30081576
+          },
+          {
+            "wall_seconds": 1.49,
+            "user_seconds": 1.43,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 72286208,
+            "peak_memory_footprint_bytes": 29753896
+          },
+          {
+            "wall_seconds": 1.49,
+            "user_seconds": 1.43,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 69976064,
+            "peak_memory_footprint_bytes": 31244768
+          },
+          {
+            "wall_seconds": 1.51,
+            "user_seconds": 1.44,
+            "system_seconds": 0.09,
+            "peak_rss_bytes": 77381632,
+            "peak_memory_footprint_bytes": 31851024
+          },
+          {
+            "wall_seconds": 1.49,
+            "user_seconds": 1.42,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 72253440,
+            "peak_memory_footprint_bytes": 31179232
+          },
+          {
+            "wall_seconds": 1.49,
+            "user_seconds": 1.42,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 72925184,
+            "peak_memory_footprint_bytes": 32948752
+          },
+          {
+            "wall_seconds": 1.49,
+            "user_seconds": 1.42,
+            "system_seconds": 0.09,
+            "peak_rss_bytes": 72548352,
+            "peak_memory_footprint_bytes": 28705248
+          },
+          {
+            "wall_seconds": 1.49,
+            "user_seconds": 1.42,
+            "system_seconds": 0.08,
+            "peak_rss_bytes": 72564736,
+            "peak_memory_footprint_bytes": 31949352
+          }
+        ]
+      }
+    },
+    "codesign": {
+      "slice_sha256": "7f395b51260fb761cfc5bea6b884aa36eae2b4ca16116871e1fb1e67bb72bf38",
+      "identical_exports": {
+        "raw_export_sha256": "0c0c854b1ffd1dacd721ac05655f2340bbfc7440249432afeccb0144c36ea2ae",
+        "exported_rows": 982,
+        "coverage": {
+          "candidate_count": 982,
+          "complete": 877,
+          "partial": 105,
+          "failed": 0,
+          "unsupported": 0,
+          "pending": 0,
+          "discovery_status": "partial",
+          "unexplored_bytes": 4620
+        }
+      },
+      "order_by_round": [
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ],
+        [
+          "plain",
+          "pgo"
+        ],
+        [
+          "pgo",
+          "plain"
+        ]
+      ],
+      "trials": {
+        "plain": [
+          {
+            "wall_seconds": 0.53,
+            "user_seconds": 0.43,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 34947072,
+            "peak_memory_footprint_bytes": 22954584
+          },
+          {
+            "wall_seconds": 0.54,
+            "user_seconds": 0.44,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 33816576,
+            "peak_memory_footprint_bytes": 21545464
+          },
+          {
+            "wall_seconds": 0.54,
+            "user_seconds": 0.44,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 32194560,
+            "peak_memory_footprint_bytes": 19399232
+          },
+          {
+            "wall_seconds": 0.54,
+            "user_seconds": 0.44,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 32243712,
+            "peak_memory_footprint_bytes": 20070952
+          },
+          {
+            "wall_seconds": 0.54,
+            "user_seconds": 0.44,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 32882688,
+            "peak_memory_footprint_bytes": 21037632
+          },
+          {
+            "wall_seconds": 0.54,
+            "user_seconds": 0.44,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 32915456,
+            "peak_memory_footprint_bytes": 21037560
+          },
+          {
+            "wall_seconds": 0.54,
+            "user_seconds": 0.44,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 33013760,
+            "peak_memory_footprint_bytes": 20562496
+          },
+          {
+            "wall_seconds": 0.54,
+            "user_seconds": 0.44,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 33456128,
+            "peak_memory_footprint_bytes": 17990256
+          }
+        ],
+        "pgo": [
+          {
+            "wall_seconds": 0.53,
+            "user_seconds": 0.42,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 33603584,
+            "peak_memory_footprint_bytes": 21725784
+          },
+          {
+            "wall_seconds": 0.52,
+            "user_seconds": 0.42,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 32768000,
+            "peak_memory_footprint_bytes": 20890128
+          },
+          {
+            "wall_seconds": 0.52,
+            "user_seconds": 0.42,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 33570816,
+            "peak_memory_footprint_bytes": 21332664
+          },
+          {
+            "wall_seconds": 0.52,
+            "user_seconds": 0.42,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 33128448,
+            "peak_memory_footprint_bytes": 20939328
+          },
+          {
+            "wall_seconds": 0.52,
+            "user_seconds": 0.42,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 34635776,
+            "peak_memory_footprint_bytes": 21955136
+          },
+          {
+            "wall_seconds": 0.52,
+            "user_seconds": 0.42,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 32915456,
+            "peak_memory_footprint_bytes": 21348928
+          },
+          {
+            "wall_seconds": 0.53,
+            "user_seconds": 0.43,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 33112064,
+            "peak_memory_footprint_bytes": 21938776
+          },
+          {
+            "wall_seconds": 0.53,
+            "user_seconds": 0.42,
+            "system_seconds": 0.04,
+            "peak_rss_bytes": 33996800,
+            "peak_memory_footprint_bytes": 21512768
+          }
+        ]
+      }
+    }
+  }
+}

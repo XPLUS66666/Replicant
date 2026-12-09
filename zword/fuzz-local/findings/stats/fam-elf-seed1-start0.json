@@ -1,0 +1,22 @@
+{
+  "cases": 263337,
+  "classes": {
+    "ok": 263337
+  },
+  "finished": true,
+  "seconds": 109.827750188,
+  "seed": 1,
+  "slow_iterations": [
+    [
+      254307,
+      3263868
+    ],
+    [
+      254137,
+      3772537
+    ]
+  ],
+  "start": 0,
+  "target": "fam-elf",
+  "unique": {}
+}

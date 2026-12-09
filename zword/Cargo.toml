@@ -1,0 +1,118 @@
+[package]
+name = "zword"
+version = "0.1.0"
+edition = "2024"
+# The oldest toolchain that builds every target with the locked dependencies
+# (ra_ap_* 0.0.360 declare 1.98); checked with `cargo +1.98.1 check --all-targets`.
+rust-version = "1.98"
+default-run = "zword"
+description = "Fast, low-resource reverse engineering engine for agents: CLI and MCP server for inspecting, decompiling and cross-referencing binaries and firmware"
+readme = "README.md"
+keywords = ["reverse-engineering", "decompiler", "disassembler", "mcp", "binary-analysis"]
+categories = ["command-line-utilities", "development-tools", "parser-implementations"]
+license = "Apache-2.0"
+exclude = [
+    "benchmarks/results/**",
+    "benchmarks/headless-concurrency-timings.json",
+    "benchmarks/headless-concurrency.duplicates.json",
+    "benchmarks/headless-concurrency.json",
+    "benchmarks/replay/borer-compare/testdata/onecall-replies.json",
+    "docs/preview-readiness.md",
+    "tests/prototypes/benchmark_imports.tsv",
+]
+
+[features]
+# mimalloc as the global allocator: 10 to 17% less sweep CPU, 24 to 46% more
+# peak RSS (benchmarks/results/speed-batch7). Off by default.
+mimalloc = ["dep:mimalloc"]
+
+# Lint levels for every target of the package. `unsafe` is confined to the
+# five modules that call operating-system file APIs (capsule,
+# capsule::unnamed, patch::write, source_index, store::import_paths) and the
+# worker process limits (isolation::os_limits: Job Objects, setrlimit); each
+# opts out with a module-level `#![allow(unsafe_code)]`. Parsers, loaders,
+# the emulator and the decompiler cannot use `unsafe` without an edit here
+# or a visible `allow`.
+#
+# The clippy lints below are ones the whole tree (all targets) already
+# satisfies, checked on Windows and Linux; CI runs clippy on Windows, Linux
+# and macOS and fails on them. Other clippy findings stay warnings (see the
+# clippy job in .github/workflows/ci.yml). Not denied yet because the tree is
+# not clean: clippy::undocumented_unsafe_blocks (the FFI modules' SAFETY
+# comments are missing).
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+non_ascii_idents = "deny"
+
+[lints.clippy]
+multiple_unsafe_ops_per_block = "deny"
+transmute_undefined_repr = "deny"
+cast_ptr_alignment = "deny"
+as_ptr_cast_mut = "deny"
+fn_to_numeric_cast_any = "deny"
+await_holding_lock = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+anyhow = "1.0"
+# Optional global allocator (feature `mimalloc`); see src/lib.rs and
+# benchmarks/results/speed-batch7. Pinned exactly. `v2` (mimalloc 2.3.2)
+# measured half the peak-RSS increase of the default 3.3.2 at the same CPU.
+mimalloc = { version = "=0.1.52", optional = true, features = ["v2"] }
+axum = "0.8"
+base64 = "0.23"
+clap = { version = "4.5", features = ["derive"] }
+ctr = "0.9"
+flate2 = "1.1"
+hkdf = "0.12"
+hmac = "0.12"
+# Decoder, the MASM formatter, instruction info, and the encoder with its
+# op-code tables for the patch assembler (src/patch/asm_x86.rs). The block
+# encoder and the gas, intel, nasm and fast formatters are not used.
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "encoder", "op_code_info", "instr_info", "masm"] }
+lzfse_rust = "0.2.1"
+object = "0.41"
+p256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdh", "pem", "pkcs8", "std"] }
+quick-xml = "0.41"
+ra_ap_parser = "=0.0.360"
+ra_ap_syntax = "=0.0.360"
+# 3.12 made chrono (unmaintained, RUSTSEC-2026-0543) an optional default
+# feature; the defaults are listed here without it.
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-io", "transport-streamable-http-server"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+sha2 = "0.10"
+sha2_fast = { package = "sha2", version = "0.11" }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
+wasmparser = { version = "0.263.0", default-features = false, features = ["std", "validate", "features", "simd"] }
+yaxpeax-arch = "0.3"
+yaxpeax-arm = "0.4"
+# `deflate` would also pull the zopfli compressor, which nothing here calls.
+zip = { version = "9.7", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["dir", "resource"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+
+# Distribution builds: `cargo build --profile dist`. Binaries land in
+# target/dist/. Panics stay `unwind`: sweeps isolate a panicking function and
+# report it as failed instead of losing the whole run.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+# The fast gate's speed guard and the batch 11 speed targets measure this
+# profile (one codegen unit, so a count moves only when the work moves;
+# benchmarks/results/speed-batch11-floor). For a profile of the same code
+# generation: CARGO_PROFILE_DIST_DEBUG=line-tables-only CARGO_PROFILE_DIST_STRIP=none.

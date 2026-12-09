@@ -1,0 +1,26 @@
+{
+  "cases": 374006,
+  "classes": {
+    "ok": 373995,
+    "panic": 11
+  },
+  "finished": true,
+  "seconds": 2400.714852617,
+  "seed": 1,
+  "slow_iterations": [
+    [
+      17790,
+      3822272
+    ],
+    [
+      45004,
+      3680345
+    ]
+  ],
+  "start": 0,
+  "target": "preview",
+  "unique": {
+    "preview|panic|/root/zfuzz/src/src/discovery.rs:2335:21": 10,
+    "preview|panic|/root/zfuzz/src/src/macho_fixups.rs:1896:8": 1
+  }
+}

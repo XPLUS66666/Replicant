@@ -1,0 +1,52 @@
+# Local mutational fuzzer for the zword parsers (std-only engine, no
+# libFuzzer/AFL). Deliberately not a member of the root workspace: the root
+# Cargo.toml and Cargo.lock are untouched. See README.md.
+[package]
+name = "zword-fuzz-local"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# An empty table keeps this package out of any enclosing workspace.
+[workspace]
+
+[[bin]]
+name = "zfuzz"
+path = "src/main.rs"
+
+[dependencies]
+zword = { path = ".." }
+# Every crate below is already in the root Cargo.lock; nothing new is fetched.
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# The shared corpus builders and checks in ../tests/common use these.
+base64 = "0.22"
+flate2 = "1.1"
+lzfse_rust = "0.2.1"
+zip = { version = "9.7", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The profile the fuzzer is built with: optimized enough to run hundreds of
+# cases a second, with the checks a release build drops turned back on.
+[profile.fuzz]
+inherits = "release"
+opt-level = 2
+overflow-checks = true
+debug-assertions = true
+debug = "line-tables-only"
+panic = "unwind"
+codegen-units = 64
+incremental = false
+
+# The shipping semantics (the root [profile.release] and [profile.dist] set
+# neither overflow-checks nor debug-assertions, and keep panic = unwind):
+# arithmetic wraps silently. Saved overflow findings are rerun with this
+# profile to see what a release build does with them.
+[profile.shipping]
+inherits = "release"
+debug = "line-tables-only"
+codegen-units = 64
+incremental = false

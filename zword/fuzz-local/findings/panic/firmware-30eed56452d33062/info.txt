@@ -1,0 +1,8 @@
+class: panic
+target: firmware
+key: src/kernelcache.rs:805:44
+input: 12288 bytes, minimised to 216 bytes
+origin: zfuzz gen --target firmware --seed 2 --iter 16302 [--corpus DIR]... OUT   (derived from seed `fileset:macho-fileset`)
+reproduce: zfuzz repro --target firmware --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/firmware-30eed56452d33062/min.bin
+
+attempt to add with overflow [frames: ] at src/kernelcache.rs:805:44

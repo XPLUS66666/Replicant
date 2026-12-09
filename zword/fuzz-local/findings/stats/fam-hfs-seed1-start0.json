@@ -1,0 +1,13 @@
+{
+  "cases": 113058,
+  "classes": {
+    "ok": 113058
+  },
+  "finished": true,
+  "seconds": 109.768328715,
+  "seed": 1,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-hfs",
+  "unique": {}
+}

@@ -1,0 +1,14 @@
+diff --git a/src/discovery.rs b/src/discovery.rs
+index 78def098..840f6f2f 100644
+--- a/src/discovery.rs
++++ b/src/discovery.rs
+@@ -2332,7 +2332,8 @@ impl Traversal<'_> {
+                     cursor = run_end;
+                 } else {
+                     rejected += 1;
+-                    cursor += step;
++                    // A gap may end at the top of the address space.
++                    cursor = cursor.saturating_add(step);
+                 }
+             }
+         }

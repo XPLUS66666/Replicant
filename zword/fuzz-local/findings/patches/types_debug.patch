@@ -1,0 +1,85 @@
+diff --git a/src/types/debug.rs b/src/types/debug.rs
+index 32b32321..4733fffa 100644
+--- a/src/types/debug.rs
++++ b/src/types/debug.rs
+@@ -215,6 +215,20 @@ fn elf_dwarf(data: &CachedFile) -> Result<ElfDwarf<'_>> {
+                     ));
+                     continue;
+                 }
++                // The decompressor reserves the declared size up front. A
++                // size the stored bytes cannot expand to is refused before
++                // that: a 700-byte file must not ask for a gigabyte.
++                if compressed.format != object::CompressionFormat::None
++                    && compressed.uncompressed_size > max_expansion(compressed.data.len())
++                {
++                    out.problems.push(format!(
++                        "{name} claims {} bytes uncompressed, more than its {} stored bytes can \
++                         hold",
++                        compressed.uncompressed_size,
++                        compressed.data.len()
++                    ));
++                    continue;
++                }
+                 match compressed.decompress() {
+                     Ok(data) => {
+                         out.sections.insert(name, data);
+@@ -228,6 +242,16 @@ fn elf_dwarf(data: &CachedFile) -> Result<ElfDwarf<'_>> {
+     Ok(out)
+ }
+ 
++/// The most bytes `stored` compressed bytes can expand to. Deflate reaches
++/// at most 1032:1. Zstandard's densest block is a 3-byte RLE block of
++/// 128 KiB, about 43,700:1; 65,536:1 bounds both, with a constant for the
++/// frame overhead of tiny sections.
++fn max_expansion(stored: usize) -> u64 {
++    (stored as u64)
++        .saturating_mul(65_536)
++        .saturating_add(65_536)
++}
++
+ /// The import of one debug file, ready to write.
+ struct Import {
+     edits: Vec<Edit>,
+@@ -814,6 +838,42 @@ fn refused(
+     answer
+ }
+ 
++#[cfg(test)]
++mod fuzz_regressions {
++    use super::*;
++
++    /// Fuzz regression (fuzz-local, target debuginfo,
++    /// `fuzz-local/findings/mem/debuginfo-39c5b9c2447e2eb6`): a 704-byte
++    /// ELF whose SHF_COMPRESSED `.debug_info` header declares 268,435,533
++    /// uncompressed bytes. The decompressor reserved that size before
++    /// reading a byte. The section is now refused with a problem.
++    #[test]
++    fn a_compressed_section_larger_than_its_bytes_can_expand_to_is_refused() {
++        let input =
++            include_bytes!("../../fuzz-local/findings/mem/debuginfo-39c5b9c2447e2eb6/input.bin");
++        let path = std::env::temp_dir().join(format!(
++            "zword-debug-compressed-bomb-{}.debug",
++            std::process::id()
++        ));
++        fs::write(&path, input).unwrap();
++        let result = open_cached(&path).and_then(|file| {
++            let dwarf = elf_dwarf(&file)?;
++            Ok((dwarf.sections.contains_key(".debug_info"), dwarf.problems))
++        });
++        let _ = fs::remove_file(&path);
++        let (kept, problems) = result.unwrap();
++        assert!(!kept);
++        assert!(
++            problems
++                .iter()
++                .any(|problem| problem.contains(".debug_info claims 268435533 bytes")),
++            "{problems:?}"
++        );
++        assert_eq!(max_expansion(0), 65_536);
++        assert_eq!(max_expansion(usize::MAX), u64::MAX);
++    }
++}
++
+ #[cfg(all(test, unix))]
+ mod pinned_tests {
+     use super::*;

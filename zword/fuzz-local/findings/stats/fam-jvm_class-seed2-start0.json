@@ -1,0 +1,13 @@
+{
+  "cases": 552740,
+  "classes": {
+    "ok": 552740
+  },
+  "finished": true,
+  "seconds": 109.626170953,
+  "seed": 2,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-jvm_class",
+  "unique": {}
+}

@@ -1,0 +1,891 @@
+name: Release
+run-name: Release ${{ inputs.tag || github.ref_name }}
+
+# Builds release archives for a version tag (v0.2.0, v0.2.0-beta.1, ...) and
+# stages them with SHA256SUMS. An explicit workflow dispatch with a
+# baseline run attaches qualified assets to a draft for review.
+# Build-only manual runs keep archives and verification receipts in Actions.
+# Nothing is published to crates.io.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag, or package label for a build-only commit
+        required: true
+      build_only:
+        description: Build and verify packages without updating GitHub Releases
+        type: boolean
+        default: false
+      source_commit:
+        description: Optional full lowercase Git commit SHA for build-only validation
+        type: string
+      qualify:
+        description: Verify and stage the candidate on separate native runners in build-only mode
+        type: boolean
+        default: false
+      baseline_run_id:
+        description: Successful Release workflow run with the previous native packages for upgrade checks
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RELEASE_RUST_VERSION: "1.98.1"
+
+jobs:
+  prepare:
+    name: validate release inputs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source_revision: ${{ steps.source.outputs.revision }}
+      baseline_run_id: ${{ steps.baseline.outputs.run_id }}
+      baseline_run_attempt: ${{ steps.baseline.outputs.run_attempt }}
+      baseline_artifacts: ${{ steps.baseline.outputs.artifacts }}
+    steps:
+      - name: Validate source commit and package label
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          LC_ALL: C
+        run: |
+          if [[ -n "$SOURCE_COMMIT" && ( "$BUILD_ONLY" != true || ! "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ) ]]; then
+            echo "source_commit requires build_only and a full lowercase 40-character commit SHA" >&2
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9][A-Za-z0-9._+-]*$ ]]; then
+            echo "Use a v-prefixed version label containing only letters, digits, dots, underscores, plus signs or hyphens" >&2
+            exit 1
+          fi
+          if [[ "$BUILD_ONLY" != true && "$GITHUB_REF" != "refs/tags/$TAG" ]]; then
+            echo "Start a release run at its exact tag ref refs/tags/$TAG." >&2
+            exit 1
+          fi
+      - name: Validate the baseline run and pin its artifact IDs and digests
+        id: baseline
+        if: ${{ inputs.baseline_run_id != '' }}
+        shell: bash
+        env:
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+          GH_TOKEN: ${{ github.token }}
+          LC_ALL: C
+        run: |
+          if [[ ! "$BASELINE_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "baseline_run_id must be a positive numeric workflow run ID" >&2
+            exit 1
+          fi
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml" |
+            jq -er '.id | numbers | select(. > 0 and . == floor)')
+          run_endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$BASELINE_RUN_ID"
+          eligible_attempt() {
+            gh api "$run_endpoint" |
+              jq -er --arg run "$BASELINE_RUN_ID" --arg repository "$GITHUB_REPOSITORY_ID" \
+                --arg workflow "$workflow_id" '
+                  select(
+                    (.id | tostring) == $run and
+                    (.repository.id | tostring) == $repository and
+                    (.head_repository.id | tostring) == $repository and
+                    (.workflow_id | tostring) == $workflow and
+                    ((.path // "") | split("@")[0]) == ".github/workflows/release.yml" and
+                    (.event == "push" or .event == "workflow_dispatch") and
+                    .status == "completed" and .conclusion == "success"
+                  ) | .run_attempt | numbers | select(. > 0 and . == floor)
+                '
+          }
+          if ! attempt=$(eligible_attempt); then
+            echo "Select a successful push or manual run of this repository's Release workflow as the baseline." >&2
+            exit 1
+          fi
+          artifacts=$(gh api --paginate "$run_endpoint/artifacts?per_page=100" | jq -ces '
+            [.[].artifacts[]] as $artifacts |
+            [
+              "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+              "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
+              "aarch64-apple-darwin", "x86_64-apple-darwin"
+            ] as $targets |
+            $targets | map(. as $target |
+              [$artifacts[] | select(.name == "zword-\($target)" and .expired == false)] as $matches |
+              if ($matches | length) == 1 then
+                {
+                  key: $target,
+                  value: {
+                    id: ($matches[0].id | numbers | select(. > 0 and . == floor) | tostring),
+                    digest: ($matches[0].digest | strings | select(test("^sha256:[0-9a-f]{64}$")))
+                  }
+                }
+              else error("Expected one unexpired baseline artifact for \($target)") end
+            ) |
+            if (map(.value.id) | unique | length) == ($targets | length) then from_entries
+            else error("Expected a distinct positive baseline artifact ID and SHA-256 for every target") end
+          ')
+          if ! final_attempt=$(eligible_attempt) || [[ "$final_attempt" != "$attempt" ]]; then
+            echo "The baseline Release run changed during validation. Retry after it completes successfully." >&2
+            exit 1
+          fi
+          printf 'run_id=%s\nrun_attempt=%s\nartifacts=%s\n' \
+            "$BASELINE_RUN_ID" "$attempt" "$artifacts" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.source_commit || (inputs.build_only && format('refs/tags/{0}', inputs.tag)) || github.sha }}
+          persist-credentials: false
+      - name: Pin the source revision
+        id: source
+        shell: bash
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          LC_ALL: C
+        run: |
+          expected="$SOURCE_COMMIT"
+          if [[ "$BUILD_ONLY" != true ]]; then
+            expected="$GITHUB_SHA"
+          fi
+          revision=$(git rev-parse --verify HEAD)
+          if [[ ! "$revision" =~ ^[0-9a-f]{40}$ || ( -n "$expected" && "$revision" != "$expected" ) ]]; then
+            echo "The checked-out revision does not match the requested source." >&2
+            exit 1
+          fi
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+
+  # Advisories, unmaintained or yanked crates, sources and licences of the
+  # lock file being released (deny.toml). Every build needs it, so no archive
+  # is built, staged or attested while it fails. A build-only run of an
+  # explicit older commit only reports findings: that commit may predate the
+  # policy, and nothing from such a run is published.
+  supply-chain:
+    name: supply chain
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/supply-chain.yml
+    with:
+      ref: ${{ needs.prepare.outputs.source_revision }}
+      gate: ${{ !(inputs.build_only && inputs.source_commit != '' && inputs.source_commit != github.sha) }}
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: [prepare, supply-chain]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            archive: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            archive: zip
+          - target: aarch64-apple-darwin
+            os: macos-15
+            archive: tar.gz
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_revision }}
+          persist-credentials: false
+      - name: Verify checked-out commit
+        shell: bash
+        env:
+          SOURCE_REVISION: ${{ needs.prepare.outputs.source_revision }}
+        run: |
+          head=$(git rev-parse HEAD)
+          if [[ "$head" != "$SOURCE_REVISION" ]]; then
+            echo "Expected source commit $SOURCE_REVISION, found $head" >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RELEASE_RUST_VERSION }}-${{ matrix.target }}
+          # llvm-profdata must run on the same native host as Rust.
+          components: llvm-tools
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13'
+      # No build cache is restored here: every release archive is compiled
+      # from the checked-out source and the locked crates alone.
+      - name: Use exactly the pinned toolchain
+        shell: bash
+        run: |
+          # rust-toolchain.toml must name the release compiler; older
+          # build-only commits may predate the file.
+          if [[ -f rust-toolchain.toml ]]; then
+            channel=$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\(.*\)"/\1/p')
+            if [[ "$channel" != "$RELEASE_RUST_VERSION" ]]; then
+              echo "rust-toolchain.toml names $channel, the release pins $RELEASE_RUST_VERSION" >&2
+              exit 1
+            fi
+          fi
+          # Named in full so the toolchain file cannot select another install.
+          echo "RUSTUP_TOOLCHAIN=$RELEASE_RUST_VERSION-$TARGET" >> "$GITHUB_ENV"
+      - name: Check the tag matches the package version
+        shell: bash
+        run: |
+          # tr: Windows checkouts may convert Cargo.toml to CRLF.
+          version=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -n1)
+          case "$TAG" in
+            "v$version"|"v$version"-*|"v$version"+*) ;;
+            *) echo "tag $TAG does not match package version $version" >&2; exit 1 ;;
+          esac
+      - name: Check native build host
+        shell: bash
+        env:
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          case "$TARGET" in
+            x86_64-*) expected_arch=X64 ;;
+            aarch64-*) expected_arch=ARM64 ;;
+          esac
+          host=$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')
+          if [ "$RUNNER_ARCH" != "$expected_arch" ] || [ "$host" != "$TARGET" ]; then
+            echo "Expected native $TARGET, found runner $RUNNER_ARCH and Rust host $host" >&2
+            exit 1
+          fi
+          rustc --version --verbose
+          cargo --version
+      # Train on the instrumented build and committed fixtures, then
+      # compare the fixture results with a plain build.
+      - name: Build profile-guided distribution
+        shell: bash
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          # Historical build-only scripts require a nonempty jobs array on macOS system Bash.
+          PGO_JOBS: ${{ runner.os == 'macOS' && '2' || '' }}
+          PGO_CHECK: "1"
+          PGO_PYTHON: python
+          # Official packages support glibc 2.34, which predates DT_RELR.
+          PGO_PACK_RELOCS: "0"
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # Compiler profile paths and LLVM_PROFILE_FILE need native paths.
+            export PGO_WORK
+            PGO_WORK="$(cygpath -am "$PWD/target/pgo")"
+            export LLVM_PROFILE_FILE="$PGO_WORK/raw/%m-%p.profraw"
+            if [ "$TARGET" = aarch64-pc-windows-msvc ]; then
+              # Native ARM64 link.exe pads the LLVM profiling section markers.
+              sysroot="$(cygpath -u "$(rustc --print sysroot)")"
+              linker="$sysroot/lib/rustlib/$TARGET/bin/rust-lld.exe"
+              test -x "$linker"
+              export CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER="$(cygpath -am "$linker")"
+            fi
+          fi
+          if [[ -f scripts/release-build-paths.py ]]; then
+            export PGO_REMAP_PATHS=1
+          elif [[ "$BUILD_ONLY" == true && -n "$SOURCE_COMMIT" && "$SOURCE_COMMIT" != "$GITHUB_SHA" ]]; then
+            # An explicit older checkout may predate release path remapping.
+            export PGO_REMAP_PATHS=0
+          else
+            echo "Release builds require source path remapping." >&2
+            exit 1
+          fi
+          PGO_PROFILE=dist PGO_TARGET="$TARGET" bash scripts/pgo-build.sh
+          cp target/pgo/training.txt "pgo-training-$TARGET.txt"
+      - name: Check Linux glibc floor
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for name in zword zword-mcp; do
+            file="target/$TARGET/dist/$name"
+            version_info=$(readelf --version-info "$file")
+            if [[ "$version_info" == *GLIBC_ABI_DT_RELR* ]]; then
+              echo "$file requires GLIBC_ABI_DT_RELR, which exceeds the glibc 2.34 floor" >&2
+              exit 1
+            fi
+            required=$(awk '/Name: GLIBC_[0-9]/ {
+              if (match($0, /GLIBC_[0-9]+(\.[0-9]+)+/)) {
+                print substr($0, RSTART, RLENGTH)
+              }
+            }' <<< "$version_info" | sort -V | tail -n 1)
+            if [ -z "$required" ] || [ "$(printf '%s\n' "$required" GLIBC_2.34 | sort -V | tail -n 1)" != GLIBC_2.34 ]; then
+              echo "$file has unsupported or missing glibc requirements ($required)" >&2
+              exit 1
+            fi
+            echo "$file requires at most $required"
+          done
+      - name: Check both executables for local build paths
+        shell: bash
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          if [[ -f scripts/release-build-paths.py ]]; then
+            ext=""
+            if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+            python scripts/release-build-paths.py check \
+              "target/$TARGET/dist/zword$ext" "target/$TARGET/dist/zword-mcp$ext"
+          elif [[ "$BUILD_ONLY" == true && -n "$SOURCE_COMMIT" && "$SOURCE_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "Historical build-only checkout predates release path checking."
+          else
+            echo "Release builds require checking both executables for local paths." >&2
+            exit 1
+          fi
+      - name: Check exploit mitigations of both executables
+        shell: bash
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          # PE: ASLR, high-entropy ASLR, DEP. ELF: PIE, full RELRO (BIND_NOW),
+          # no executable stack, no text relocations. Mach-O: PIE, no
+          # executable stack. All: the system allocator, not mimalloc.
+          # Control Flow Guard and the macOS hardened runtime are reported,
+          # not required (SECURITY.md, "Build and release hardening").
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          if [[ -f scripts/release_hardening.py ]]; then
+            python scripts/release_hardening.py check \
+              "target/$TARGET/dist/zword$ext" "target/$TARGET/dist/zword-mcp$ext" \
+              | tee "hardening-$TARGET.json"
+          elif [[ "$BUILD_ONLY" == true && -n "$SOURCE_COMMIT" && "$SOURCE_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "Historical build-only checkout predates the mitigation check."
+          else
+            echo "Release builds require the mitigation check." >&2
+            exit 1
+          fi
+      - name: Package
+        shell: bash
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+        run: |
+          name="zword-${TAG}-${{ matrix.target }}"
+          ext=""; [ "${{ runner.os }}" = "Windows" ] && ext=".exe"
+          verifier_help=$(python scripts/verify-release-archive.py --help)
+          if [[ "$verifier_help" == *"--require-guides"* ]]; then
+            package_guides=true
+          elif [ "$BUILD_ONLY" = true ]; then
+            package_guides=false
+          else
+            echo "The archive verifier must support --require-guides for a release build." >&2
+            exit 1
+          fi
+          printf 'PACKAGE_GUIDES=%s\n' "$package_guides" >> "$GITHUB_ENV"
+          mkdir -p "dist/$name/docs"
+          cp "target/${{ matrix.target }}/dist/zword$ext" "target/${{ matrix.target }}/dist/zword-mcp$ext" "dist/$name/"
+          # What the profile-guided build was trained on, with SHA-256s.
+          if [ -f "pgo-training-${{ matrix.target }}.txt" ]; then
+            cp "pgo-training-${{ matrix.target }}.txt" "dist/$name/docs/pgo-training.txt"
+          fi
+          if [ -f LICENSE ] && [ -f scripts/generate-third-party-notices.py ] &&
+             [[ "$verifier_help" == *"--expected-third-party-notices"* ]]; then
+            cp LICENSE "dist/$name/"
+            rustup component add rust-docs
+            python scripts/generate-third-party-notices.py --target "$TARGET" \
+              --output "dist/$name/THIRD-PARTY-NOTICES.txt"
+            printf 'PACKAGE_LICENSES=true\n' >> "$GITHUB_ENV"
+          elif [ "$BUILD_ONLY" = true ] && [ ! -f LICENSE ] &&
+               [ ! -f scripts/generate-third-party-notices.py ] &&
+               [[ "$verifier_help" != *"--expected-third-party-notices"* ]]; then
+            printf 'PACKAGE_LICENSES=false\n' >> "$GITHUB_ENV"
+          else
+            echo "Release packaging requires LICENSE, the notice generator, and notice verification." >&2
+            exit 1
+          fi
+          for file in LICENSE-* COPYING NOTICE; do
+            if [ -f "$file" ]; then
+              cp "$file" "dist/$name/"
+            fi
+          done
+          if [ -f scripts/release_guides.py ] && [[ "$verifier_help" == *"--require-complete-guides"* ]]; then
+            python scripts/release_guides.py "dist/$name" \
+              --repository "$GITHUB_REPOSITORY" --revision "$(git rev-parse HEAD)"
+            printf 'PACKAGE_COMPLETE_GUIDES=true\n' >> "$GITHUB_ENV"
+          elif [ "$BUILD_ONLY" = true ]; then
+            # A build-only run can still reproduce historical candidate archives.
+            cp README.md CHANGELOG.md SECURITY.md "dist/$name/"
+            cp docs/install.md docs/quickstart-agents.md docs/agent-workflow.md docs/cli-reference.md "dist/$name/docs/"
+            if [ "$package_guides" = true ]; then
+              mkdir -p "dist/$name/examples/mcp"
+              cp docs/quickstart.md "dist/$name/docs/"
+              cp examples/mcp/README.md examples/mcp/*.json "dist/$name/examples/mcp/"
+            fi
+            printf 'PACKAGE_COMPLETE_GUIDES=false\n' >> "$GITHUB_ENV"
+          else
+            echo "Release packaging requires complete guide staging and verification." >&2
+            exit 1
+          fi
+          cd dist
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a -tzip "$name.zip" "$name" >/dev/null
+          else
+            tar -czf "$name.tar.gz" "$name"
+          fi
+          ls -l
+      - name: Smoke test unpacked archive
+        shell: bash
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          package="dist/zword-$TAG-$TARGET"
+          archive="$package.${{ matrix.archive }}"
+          verify_args=()
+          case "${PACKAGE_GUIDES:-}" in
+            true) verify_args+=(--require-guides) ;;
+            false) ;;
+            *) echo "Missing package guide mode." >&2; exit 1 ;;
+          esac
+          case "${PACKAGE_COMPLETE_GUIDES:-}" in
+            true) verify_args+=(--require-complete-guides) ;;
+            false) ;;
+            *) echo "Missing complete package guide mode." >&2; exit 1 ;;
+          esac
+          case "${PACKAGE_LICENSES:-}" in
+            true) verify_args+=(--expected-third-party-notices "$package/THIRD-PARTY-NOTICES.txt") ;;
+            false) ;;
+            *) echo "Missing package license mode." >&2; exit 1 ;;
+          esac
+          if [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+             [[ "$(python scripts/verify-release-archive.py --help)" == *"--require-arm64e-coverage"* ]]; then
+            verify_args+=(--require-arm64e-coverage)
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            if [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+               [[ "$(python scripts/verify-release-archive.py --help)" == *"--require-linux-glibc-floor"* ]]; then
+              verify_args+=(--require-linux-glibc-floor)
+            fi
+          fi
+          if [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+             [[ "$(python scripts/verify-release-archive.py --help)" == *"--require-boundary-smoke"* ]]; then
+            verify_args+=(--require-boundary-smoke)
+          fi
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" != Linux ]] &&
+             { [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+               [[ "$(python scripts/verify-release-archive.py --help)" == *"--allow-hosted-account-smoke"* ]]; }; then
+            verify_args+=(--allow-hosted-account-smoke)
+          fi
+          digest=$(python - "$archive" <<'PY'
+          from hashlib import file_digest
+          from sys import argv
+
+          with open(argv[1], "rb") as archive:
+              print(file_digest(archive, "sha256").hexdigest())
+          PY
+          )
+          printf '%s  %s\n' "$digest" "${archive##*/}" > "$archive.sha256"
+          python scripts/verify-release-archive.py --archive "$archive" --target "$TARGET" --sha256 "$digest" \
+            --source-revision "$(git rev-parse HEAD)" "${verify_args[@]}" \
+            | tee "dist/verification-$TARGET.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zword-${{ matrix.target }}
+          path: |
+            dist/zword-*.tar.gz
+            dist/zword-*.zip
+            dist/zword-*.sha256
+            dist/verification-${{ matrix.target }}.json
+          if-no-files-found: error
+
+  qualify:
+    name: qualify ${{ matrix.target }}
+    if: ${{ !inputs.build_only || inputs.qualify }}
+    needs: [prepare, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            archive: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            archive: zip
+          - target: aarch64-apple-darwin
+            os: macos-15
+            archive: tar.gz
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      TARGET: ${{ matrix.target }}
+      EXTENSION: ${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_revision }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RELEASE_RUST_VERSION }}-${{ matrix.target }}
+          components: rust-docs
+      - name: Use exactly the pinned toolchain
+        shell: bash
+        run: echo "RUSTUP_TOOLCHAIN=$RELEASE_RUST_VERSION-$TARGET" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: zword-${{ matrix.target }}
+          path: incoming
+      - name: Verify the pinned baseline ZIP before extracting
+        if: ${{ needs.prepare.outputs.baseline_run_id != '' }}
+        shell: bash
+        env:
+          BASELINE_ARTIFACT_ID: ${{ fromJSON(needs.prepare.outputs.baseline_artifacts || '{}')[matrix.target].id }}
+          BASELINE_ARTIFACT_DIGEST: ${{ fromJSON(needs.prepare.outputs.baseline_artifacts || '{}')[matrix.target].digest }}
+          GH_TOKEN: ${{ github.token }}
+          LC_ALL: C
+        run: |
+          if [[ ! "$BASELINE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ || ! "$BASELINE_ARTIFACT_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "The baseline has no approved artifact ID and SHA-256 for $TARGET." >&2
+            exit 1
+          fi
+          envelope=$(mktemp .baseline.XXXXXX)
+          trap 'rm -f -- "$envelope"' EXIT
+          printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+            curl --disable --fail --silent --show-error --location --max-redirs 5 \
+              --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 180 \
+              --header @- --header 'Accept: application/vnd.github+json' \
+              --output "$envelope" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$BASELINE_ARTIFACT_ID/zip"
+          unset GH_TOKEN
+          python - "$envelope" <<'PY'
+          from hashlib import file_digest
+          import os
+          from pathlib import Path
+          import re
+          from shutil import copyfileobj
+          import stat
+          import sys
+          from zipfile import ZipFile
+
+          target = os.environ["TARGET"]
+          extension = os.environ["EXTENSION"]
+          digest = os.environ["BASELINE_ARTIFACT_DIGEST"]
+          archive_name = re.compile(
+              rf"zword-[A-Za-z0-9._+-]+-{re.escape(target)}\.{re.escape(extension)}"
+          )
+          receipt_name = f"verification-{target}.json"
+          with open(sys.argv[1], "rb") as envelope:
+              if "sha256:" + file_digest(envelope, "sha256").hexdigest() != digest:
+                  sys.exit("The baseline ZIP SHA-256 differs from the approved artifact metadata.")
+              with ZipFile(envelope) as archive:
+                  members = archive.infolist()
+                  packages = [member for member in members if archive_name.fullmatch(member.filename)]
+                  receipts = [member for member in members if member.filename == receipt_name]
+                  if len(packages) != 1 or len(receipts) != 1:
+                      sys.exit("The baseline ZIP must include one package and one receipt for this target.")
+                  required = packages + receipts
+                  if any(
+                      stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG)
+                      for member in required
+                  ):
+                      sys.exit("The baseline package and receipt must be regular files.")
+                  directory = Path("baseline")
+                  directory.mkdir()
+                  for member in required:
+                      path = directory / member.filename
+                      with archive.open(member) as source, path.open("xb") as output:
+                          copyfileobj(source, output)
+          PY
+      - name: Verify the downloaded archive and upgrade from the previous package
+        shell: bash
+        env:
+          BASELINE_RUN_ID: ${{ needs.prepare.outputs.baseline_run_id }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          SOURCE_REVISION: ${{ needs.prepare.outputs.source_revision }}
+        run: |
+          archive="incoming/zword-$TAG-$TARGET.$EXTENSION"
+          receipt="incoming/verification-$TARGET.json"
+          mkdir -p qualification
+          args=()
+          if [[ -n "$BASELINE_RUN_ID" ]]; then
+            args+=(--baseline-run-id "$BASELINE_RUN_ID")
+          fi
+          qualifier_help=$(python scripts/qualify-release-asset.py --help)
+          if [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+             [[ "$qualifier_help" == *"--require-arm64e-coverage"* ]]; then
+            args+=(--require-arm64e-coverage)
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            if [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+               [[ "$qualifier_help" == *"--require-linux-glibc-floor"* ]]; then
+              args+=(--require-linux-glibc-floor)
+            fi
+          fi
+          if [[ "$qualifier_help" == *"--expected-third-party-notices"* ]]; then
+            notices="expected/THIRD-PARTY-NOTICES.txt"
+            python scripts/generate-third-party-notices.py --target "$TARGET" --output "$notices"
+            args+=(--expected-third-party-notices "$notices")
+          elif [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]]; then
+            echo "Release qualification requires independently generated third-party notices." >&2
+            exit 1
+          fi
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" != Linux ]] &&
+             [[ "$qualifier_help" == *"--allow-hosted-account-smoke"* ]]; then
+            args+=(--allow-hosted-account-smoke)
+          fi
+          if [[ "$RUNNER_OS" == Linux ]] && {
+            [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+            [[ -f scripts/qualify-linux-runtime.sh ]];
+          }; then
+            bash scripts/qualify-linux-runtime.sh "$TARGET" "$SOURCE_REVISION" "$archive" "$receipt" \
+              "$notices" qualification baseline "$BASELINE_RUN_ID"
+          else
+            python scripts/qualify-release-asset.py \
+              --archive "$archive" --receipt "$receipt" --target "$TARGET" \
+              --source-revision "$SOURCE_REVISION" --output qualification \
+              --baseline-directory baseline "${args[@]}"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qualification-${{ matrix.target }}
+          path: qualification/*.json
+          if-no-files-found: error
+
+  stage:
+    name: stage verified release assets
+    needs: [prepare, qualify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      source_revision: ${{ needs.prepare.outputs.source_revision }}
+      manifest_sha256: ${{ steps.stage_assets.outputs.manifest_sha256 }}
+      artifact_id: ${{ steps.upload_candidate.outputs.artifact-id }}
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_revision }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: zword-*
+          path: builds
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: qualification-*
+          path: qualification
+          merge-multiple: true
+      - name: Assemble archives, checksums and verification receipts
+        id: stage_assets
+        shell: bash
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          SOURCE_REVISION: ${{ needs.prepare.outputs.source_revision }}
+          BASELINE_RUN_ID: ${{ needs.prepare.outputs.baseline_run_id }}
+          BASELINE_RUN_ATTEMPT: ${{ needs.prepare.outputs.baseline_run_attempt }}
+          BASELINE_ARTIFACTS: ${{ needs.prepare.outputs.baseline_artifacts }}
+        run: |
+          args=()
+          if [[ -n "$BASELINE_RUN_ID" ]]; then
+            args+=(--baseline-run-id "$BASELINE_RUN_ID")
+          fi
+          stager_help=$(python scripts/stage-release-assets.py --help)
+          if [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+             [[ "$stager_help" == *"--require-arm64e-coverage"* ]]; then
+            args+=(--require-arm64e-coverage)
+          fi
+          if [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+             [[ "$stager_help" == *"--require-linux-glibc-floor"* ]]; then
+            args+=(--require-linux-glibc-floor)
+          fi
+          if [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+             [[ "$stager_help" == *"--require-linux-runtime-floor"* ]]; then
+            args+=(--require-linux-runtime-floor)
+          fi
+          if [[ "$BUILD_ONLY" != true || -z "$SOURCE_COMMIT" || "$SOURCE_COMMIT" = "$GITHUB_SHA" ]] ||
+             [[ "$stager_help" == *"--require-boundary-smoke"* ]]; then
+            args+=(--require-boundary-smoke)
+          fi
+          if [[ "$BUILD_ONLY" == true && "$stager_help" == *"--allow-partial-boundary-smoke"* ]]; then
+            args+=(--allow-partial-boundary-smoke)
+          fi
+          python scripts/stage-release-assets.py --tag "$TAG" \
+            --source-revision "$SOURCE_REVISION" --builds builds \
+            --qualification qualification --output staged "${args[@]}"
+          if [[ -n "$BASELINE_RUN_ID" ]]; then
+            python - <<'PY'
+          from hashlib import file_digest
+          import json
+          import os
+          from pathlib import Path
+
+          directory = Path("staged")
+          artifacts = json.loads(os.environ["BASELINE_ARTIFACTS"])
+          for target, artifact in artifacts.items():
+              with (directory / f"upgrade-{target}.json").open("rb") as upgrade:
+                  artifact["upgrade_receipt_sha256"] = file_digest(upgrade, "sha256").hexdigest()
+          provenance = {
+              "baseline_run_id": os.environ["BASELINE_RUN_ID"],
+              "baseline_run_attempt": os.environ["BASELINE_RUN_ATTEMPT"],
+              "artifacts": artifacts,
+          }
+          (directory / "baseline-provenance.json").write_text(
+              json.dumps(provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          PY
+            (cd staged && sha256sum baseline-provenance.json >> SHA256SUMS)
+          fi
+          manifest_sha256=$(sha256sum staged/SHA256SUMS | cut -d ' ' -f 1)
+          echo "manifest_sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: upload_candidate
+        with:
+          name: release-candidate
+          path: staged/*
+          if-no-files-found: error
+
+  attest:
+    name: attest public release assets
+    if: ${{ !github.event.repository.private && (!inputs.build_only || needs.stage.outputs.source_revision == github.sha) }}
+    needs: stage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Verify the attestation identifies the staged source
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          SOURCE_REVISION: ${{ needs.stage.outputs.source_revision }}
+        run: |
+          if [[ "$BUILD_ONLY" != true && "$GITHUB_REF" != "refs/tags/$TAG" ]]; then
+            echo "Release provenance must identify refs/tags/$TAG." >&2
+            exit 1
+          fi
+          if [[ "$SOURCE_REVISION" != "$GITHUB_SHA" ]]; then
+            echo "Dispatch the workflow at the release tag so provenance identifies the staged source." >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.stage.outputs.artifact_id }}
+          path: staged
+      - name: Verify the staged archive and receipt digests before signing
+        shell: bash
+        env:
+          MANIFEST_SHA256: ${{ needs.stage.outputs.manifest_sha256 }}
+        run: |
+          cd staged
+          printf '%s  SHA256SUMS\n' "$MANIFEST_SHA256" | sha256sum --check --strict -
+          sha256sum --check --strict SHA256SUMS
+      - name: Install the pinned GitHub CLI for provenance verification
+        shell: bash
+        run: |
+          archive=gh_2.106.0_linux_amd64.tar.gz
+          checksum=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          curl --fail --silent --show-error --location --retry 3 \
+            --proto '=https' --proto-redir '=https' \
+            "https://github.com/cli/cli/releases/download/v2.106.0/$archive" \
+            --output "$scratch/$archive"
+          (cd "$scratch" && printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --strict -)
+          tar -xzf "$scratch/$archive" -C "$scratch" gh_2.106.0_linux_amd64/bin/gh
+          mkdir -p "$RUNNER_TEMP/zword-gh"
+          install -m 0755 "$scratch/gh_2.106.0_linux_amd64/bin/gh" "$RUNNER_TEMP/zword-gh/gh"
+          printf '%s\n' "$RUNNER_TEMP/zword-gh" >> "$GITHUB_PATH"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: sign
+        with:
+          subject-path: staged/*
+      - name: Verify the signed provenance of the staged assets
+        shell: bash
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for asset in staged/*; do
+            gh attestation verify "$asset" --bundle "$BUNDLE" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+              --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
+              --deny-self-hosted-runners
+          done
+
+  publish:
+    name: attach to draft release
+    if: ${{ always() && !cancelled() && needs.stage.result == 'success' && (needs.attest.result == 'success' || (github.event.repository.private && needs.attest.result == 'skipped')) && github.event_name == 'workflow_dispatch' && needs.prepare.outputs.baseline_run_id != '' && !inputs.build_only && !inputs.source_commit }}
+    needs: [prepare, stage, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_REVISION: ${{ needs.stage.outputs.source_revision }}
+      MANIFEST_SHA256: ${{ needs.stage.outputs.manifest_sha256 }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.stage.outputs.artifact_id }}
+          path: staged
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          path: release-tag
+          persist-credentials: false
+      - name: Create a draft release if needed and upload
+        run: |
+          if [[ "$GITHUB_REF" != "refs/tags/$TAG" || "$GITHUB_SHA" != "$SOURCE_REVISION" ]]; then
+            echo "The release run does not identify the staged tag and source revision." >&2
+            exit 1
+          fi
+          (
+            cd staged
+            printf '%s  SHA256SUMS\n' "$MANIFEST_SHA256" | sha256sum --check --strict -
+            sha256sum --check --strict SHA256SUMS
+          )
+          if [[ "$(git -C release-tag rev-parse HEAD)" != "$SOURCE_REVISION" ]]; then
+            echo "The release tag points to a different source revision from the staged assets." >&2
+            exit 1
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "zword $TAG" \
+              --notes "See CHANGELOG.md. Verify downloads against SHA256SUMS."
+          fi
+          if [[ "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" != true ]]; then
+            echo "Only draft releases accept staged Zword assets." >&2
+            exit 1
+          fi
+          files=(staged/SHA256SUMS)
+          while read -r checksum filename; do
+            files+=("staged/$filename")
+          done < staged/SHA256SUMS
+          gh release upload "$TAG" "${files[@]}"

@@ -1,0 +1,12 @@
+# The compiler release binaries are built with. The release workflow checks
+# that its own pin (RELEASE_RUST_VERSION in .github/workflows/release.yml)
+# names the same version, and CI builds and tests with it.
+#
+# rustup reads this file for every plain `cargo` or `rustc` run inside the
+# checkout and installs the toolchain on first use. To use another one, name
+# it: `cargo +stable build`, or set RUSTUP_TOOLCHAIN. Fuzzing needs nightly:
+# `cargo +nightly fuzz run <target>`.
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

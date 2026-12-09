@@ -1,0 +1,80 @@
+name: Supply chain
+
+# Dependency checks shared by CI and the release workflow. A release build
+# needs this job, so a release cannot be cut while the lock file has a known
+# advisory, an unmaintained or yanked crate, a source other than crates.io,
+# or a licence outside the allowed set (deny.toml).
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to check; empty for the ref of the calling run
+        type: string
+        default: ""
+      gate:
+        description: Fail on a finding. False only for build-only runs of an older commit
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  dependencies:
+    name: advisories, sources and licences
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GATE: ${{ inputs.gate }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: RustSec advisories (cargo audit)
+        shell: bash
+        run: |
+          tool="$RUNNER_TEMP/cargo-audit.tgz"
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+            'https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz' \
+            --output "$tool"
+          printf '%s  %s\n' b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59 "$tool" | sha256sum --check
+          tar -xzf "$tool" -C "$RUNNER_TEMP"
+          # Vulnerabilities fail by default. Unmaintained, unsound and yanked
+          # crates are warnings in cargo audit; they fail here too.
+          if ! "$RUNNER_TEMP/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0/cargo-audit" audit \
+              --db "$RUNNER_TEMP/rustsec-advisory-db" --file Cargo.lock \
+              --deny unmaintained --deny unsound --deny yanked; then
+            if [[ "$GATE" == true ]]; then
+              exit 1
+            fi
+            echo "::warning::cargo audit reported findings for this build-only commit"
+          fi
+      - name: Advisories, bans, sources and licences (cargo deny)
+        shell: bash
+        env:
+          # The runner's stable compiler builds cargo-deny and answers its
+          # `cargo metadata` call; rust-toolchain.toml is not needed here.
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          if [[ ! -f deny.toml ]]; then
+            if [[ "$GATE" == true ]]; then
+              echo "deny.toml is missing" >&2
+              exit 1
+            fi
+            echo "::warning::this build-only commit predates deny.toml"
+            exit 0
+          fi
+          # Built from the crates.io release with its own lock file.
+          cargo install --locked --root "$RUNNER_TEMP/cargo-deny" cargo-deny@0.22.2
+          if ! "$RUNNER_TEMP/cargo-deny/bin/cargo-deny" --locked check advisories bans sources licenses; then
+            if [[ "$GATE" == true ]]; then
+              exit 1
+            fi
+            echo "::warning::cargo deny reported findings for this build-only commit"
+          fi

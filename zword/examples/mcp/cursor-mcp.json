@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "zword": {
+      "command": "/abs/path/to/zword-mcp",
+      "args": ["--store", "/abs/path/to/zword-store", "--import-root", "/abs/path/to/samples"]
+    },
+    "zword-shared": {
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer TOKEN" }
+    }
+  }
+}

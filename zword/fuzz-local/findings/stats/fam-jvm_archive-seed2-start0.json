@@ -1,0 +1,13 @@
+{
+  "cases": 93255,
+  "classes": {
+    "ok": 93255
+  },
+  "finished": true,
+  "seconds": 109.972883419,
+  "seed": 2,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-jvm_archive",
+  "unique": {}
+}

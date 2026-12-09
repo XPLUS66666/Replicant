@@ -1,0 +1,22 @@
+{
+  "cases": 178111,
+  "classes": {
+    "ok": 178111
+  },
+  "finished": true,
+  "seconds": 109.54768002,
+  "seed": 1,
+  "slow_iterations": [
+    [
+      100608,
+      3580747
+    ],
+    [
+      100610,
+      3545867
+    ]
+  ],
+  "start": 0,
+  "target": "fam-pe",
+  "unique": {}
+}

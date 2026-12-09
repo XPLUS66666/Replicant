@@ -1,0 +1,13 @@
+{
+  "cases": 382947,
+  "classes": {
+    "ok": 382947
+  },
+  "finished": true,
+  "seconds": 109.62237946,
+  "seed": 2,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-wasm",
+  "unique": {}
+}

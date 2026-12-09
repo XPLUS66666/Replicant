@@ -1,0 +1,30 @@
+{
+  "iced-x86@1.22.0": [
+    "iced-x86-1.22.0/LICENSE.txt"
+  ],
+  "ra-ap-rustc_lexer@0.166.0": [
+    "ra-ap-rustc_lexer-0.166.0/COPYRIGHT",
+    "ra-ap-rustc_lexer-0.166.0/LICENSE-APACHE",
+    "ra-ap-rustc_lexer-0.166.0/LICENSE-MIT"
+  ],
+  "ra_ap_edition@0.0.360": [
+    "rust-analyzer-0.0.360/LICENSE-APACHE",
+    "rust-analyzer-0.0.360/LICENSE-MIT"
+  ],
+  "ra_ap_parser@0.0.360": [
+    "rust-analyzer-0.0.360/LICENSE-APACHE",
+    "rust-analyzer-0.0.360/LICENSE-MIT"
+  ],
+  "ra_ap_stdx@0.0.360": [
+    "rust-analyzer-0.0.360/LICENSE-APACHE",
+    "rust-analyzer-0.0.360/LICENSE-MIT"
+  ],
+  "ra_ap_syntax@0.0.360": [
+    "rust-analyzer-0.0.360/LICENSE-APACHE",
+    "rust-analyzer-0.0.360/LICENSE-MIT"
+  ],
+  "yaxpeax-arm@0.4.0": [
+    "yaxpeax-arm-0.4.0/DECLARATION.txt",
+    "yaxpeax-arm-0.4.0/0BSD.txt"
+  ]
+}

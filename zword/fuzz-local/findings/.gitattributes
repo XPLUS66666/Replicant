@@ -1,0 +1,2 @@
+# Reproducers are byte-exact: never convert line endings.
+* -text

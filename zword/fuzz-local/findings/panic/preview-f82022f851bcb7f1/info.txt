@@ -1,0 +1,8 @@
+class: panic
+target: preview
+key: src/discovery.rs:2335:21
+input: 1856 bytes
+origin: zfuzz gen --target preview --seed 1 --iter 39527 [--corpus DIR]... OUT   (derived from seed `fixture:demo-arm64-apple.o`)
+reproduce: zfuzz repro --target preview --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/preview-f82022f851bcb7f1/input.bin
+
+attempt to add with overflow at src/discovery.rs:2335:21

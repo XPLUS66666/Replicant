@@ -1,0 +1,13 @@
+{
+  "cases": 130535,
+  "classes": {
+    "ok": 130535
+  },
+  "finished": true,
+  "seconds": 109.797565969,
+  "seed": 1,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-dmg",
+  "unique": {}
+}

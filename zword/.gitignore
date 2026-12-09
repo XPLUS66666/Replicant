@@ -1,0 +1,9 @@
+/target
+/.zword
+*.log
+*.log.*
+logs/
+__pycache__/
+*.py[cod]
+/benchmarks/**/bin/
+/benchmarks/**/obj/

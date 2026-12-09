@@ -1,0 +1,8 @@
+class: panic
+target: native
+key: src/discovery.rs:2335:21
+input: 36832 bytes
+origin: zfuzz gen --target native --seed 1 --iter 46604 [--corpus DIR]... OUT   (derived from seed `fixture:hier-macho-O2.dylib`)
+reproduce: zfuzz repro --target native --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/native-674af31c7dc0a33a/input.bin
+
+attempt to add with overflow at src/discovery.rs:2335:21

@@ -1,0 +1,29 @@
+{
+  "cases": 281089,
+  "classes": {
+    "mem": 6,
+    "ok": 281083
+  },
+  "finished": true,
+  "seconds": 2400.668271001,
+  "seed": 1,
+  "slow_iterations": [
+    [
+      13419,
+      4040692
+    ],
+    [
+      16400,
+      6084147
+    ],
+    [
+      34617,
+      3576593
+    ]
+  ],
+  "start": 0,
+  "target": "debuginfo",
+  "unique": {
+    "debuginfo|mem|peak-live-heap": 6
+  }
+}

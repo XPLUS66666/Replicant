@@ -1,0 +1,13 @@
+{
+  "cases": 120151,
+  "classes": {
+    "ok": 120151
+  },
+  "finished": true,
+  "seconds": 109.854263543,
+  "seed": 1,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-dex",
+  "unique": {}
+}

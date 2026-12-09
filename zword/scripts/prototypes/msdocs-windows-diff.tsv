@@ -1,0 +1,421 @@
+# symbol	verdict	differences (old | new)
+D3D10CreateDevice1	names	names p0: -->pAdapter ;; names p1: -->DriverType ;; names p2: -->Software ;; names p3: -->Flags ;; names p4: -->HardwareLevel ;; names p5: -->SDKVersion ;; names p6: -->ppDevice
+D3D10CreateDeviceAndSwapChain1	typedef	names p0: adapter->pAdapter ;; typedef p1: enum D3D10_DRIVER_TYPE | D3D10_DRIVER_TYPE=>enum D3D10_DRIVER_TYPE ;; names p1: driver_type->DriverType ;; names p2: swrast->Software ;; names p3: flags->Flags ;; names p4: feature_level->HardwareLevel ;; names p5: sdk_version->SDKVersion ;; names p6: swapchain_desc->pSwapChainDesc ;; names p7: swapchain->ppSwapChain ;; names p8: device->ppDevice
+D3D10CompileEffectFromMemory	typedef	names p0: data->pData ;; names p1: data_size->DataLength ;; typedef p2: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p2: filename->pSrcFileName ;; names p3: defines->pDefines ;; names p4: include->pInclude ;; names p5: hlsl_flags->HLSLFlags ;; names p6: fx_flags->FXFlags ;; names p7: effect->ppCompiledEffect ;; names p8: errors->ppErrors
+D3D10CreateEffectFromMemory	names	names p0: data->pData ;; names p1: data_size->DataLength ;; names p2: flags->FXFlags ;; names p3: device->pDevice ;; names p4: effect_pool->pEffectPool ;; names p5: effect->ppEffect
+D3D10CreateEffectPoolFromMemory	names	names p0: data->pData ;; names p1: data_size->DataLength ;; names p2: fx_flags->FXFlags ;; names p3: device->pDevice ;; names p4: effect_pool->ppEffectPool
+D3D10CreateStateBlock	names	names p0: device->pDevice ;; names p1: mask->pStateBlockMask ;; names p2: stateblock->ppStateBlock
+D3D10StateBlockMaskDifference	names	names p0: mask_x->pA ;; names p1: mask_y->pB ;; names p2: result->pResult
+D3D10StateBlockMaskDisableAll	names	names p0: mask->pMask
+D3D10StateBlockMaskDisableCapture	names	names p0: mask->pMask ;; names p1: state_type->StateType ;; names p2: start_idx->RangeStart ;; names p3: count->RangeLength
+D3D10StateBlockMaskEnableAll	names	names p0: mask->pMask
+D3D10StateBlockMaskEnableCapture	names	names p0: mask->pMask ;; names p1: state_type->StateType ;; names p2: start_idx->RangeStart ;; names p3: count->RangeLength
+D3D10StateBlockMaskGetSetting	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: mask->pMask ;; names p1: state_type->StateType ;; names p2: idx->Entry
+D3D10StateBlockMaskIntersect	names	names p0: mask_x->pA ;; names p1: mask_y->pB ;; names p2: result->pResult
+D3D10StateBlockMaskUnion	names	names p0: mask_x->pA ;; names p1: mask_y->pB ;; names p2: result->pResult
+D3D10CreateBlob	typedef	names p0: data_size->NumBytes ;; typedef p1: *(*(ID3D10Blob=>struct ID3D10Blob)) | *(LPD3D10BLOB=>*(ID3D10Blob=>struct ID3D10Blob)) ;; names p1: blob->ppBuffer
+D3D10CreateDevice	names	names p0: adapter->pAdapter ;; names p1: driver_type->DriverType ;; names p2: swrast->Software ;; names p3: flags->Flags ;; names p4: sdk_version->SDKVersion ;; names p5: device->ppDevice
+D3D10CreateDeviceAndSwapChain	names	names p0: adapter->pAdapter ;; names p1: driver_type->DriverType ;; names p2: swrast->Software ;; names p3: flags->Flags ;; names p4: sdk_version->SDKVersion ;; names p5: swapchain_desc->pSwapChainDesc ;; names p6: swapchain->ppSwapChain ;; names p7: device->ppDevice
+D3D10CompileShader	typedef	typedef p0: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; typedef p2: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p2: filename->pFileName ;; names p3: defines->pDefines ;; typedef p4: *(ID3D10Include=>ID3DInclude=>struct ID3DInclude) | LPD3D10INCLUDE=>*(ID3D10Include=>ID3DInclude=>struct ID3DInclude) ;; names p4: include->pInclude ;; typedef p5: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p5: entrypoint->pFunctionName ;; typedef p6: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p6: profile->pProfile ;; names p7: flags->Flags ;; names p8: shader->ppShader ;; names p9: error_messages->ppErrorMsgs
+D3D10DisassembleShader	typedef	names p0: data->pShader ;; names p1: data_size->BytecodeLength ;; typedef p2: WINBOOL=>int | BOOL=>int ;; names p2: color_code->EnableColorCode ;; typedef p3: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p3: comments->pComments ;; names p4: disassembly->ppDisassembly
+D3D10GetGeometryShaderProfile	typedef	typedef return: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p0: device->pDevice
+D3D10GetInputAndOutputSignatureBlob	names	names p0: data->pShaderBytecode ;; names p1: data_size->BytecodeLength ;; names p2: blob->ppSignatureBlob
+D3D10GetInputSignatureBlob	names	names p0: data->pShaderBytecode ;; names p1: data_size->BytecodeLength ;; names p2: blob->ppSignatureBlob
+D3D10GetOutputSignatureBlob	names	names p0: data->pShaderBytecode ;; names p1: data_size->BytecodeLength ;; names p2: blob->ppSignatureBlob
+D3D10GetPixelShaderProfile	typedef	typedef return: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p0: device->pDevice
+D3D10GetShaderDebugInfo	names	names p0: data->pShaderBytecode ;; names p1: data_size->BytecodeLength ;; names p2: blob->ppDebugInfo
+D3D10GetVertexShaderProfile	typedef	typedef return: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p0: device->pDevice
+D3D10ReflectShader	names	names p0: data->pShaderBytecode ;; names p1: data_size->BytecodeLength ;; names p2: reflector->ppReflector
+D3D11CreateDevice	names	names p0: -->pAdapter ;; names p1: -->DriverType ;; names p2: -->Software ;; names p3: -->Flags ;; names p4: -->pFeatureLevels ;; names p5: -->FeatureLevels ;; names p6: -->SDKVersion ;; names p7: -->ppDevice ;; names p8: -->pFeatureLevel ;; names p9: -->ppImmediateContext
+D3D11CreateDeviceAndSwapChain	names	names p0: adapter->pAdapter ;; names p1: driver_type->DriverType ;; names p2: swrast->Software ;; names p3: flags->Flags ;; names p4: feature_levels->pFeatureLevels ;; names p5: levels->FeatureLevels ;; names p6: sdk_version->SDKVersion ;; names p7: swapchain_desc->pSwapChainDesc ;; names p8: swapchain->ppSwapChain ;; names p9: device->ppDevice ;; names p10: obtained_feature_level->pFeatureLevel ;; names p11: immediate_context->ppImmediateContext
+D3D12CreateDevice	names	names p0: adapter->pAdapter ;; names p1: minimum_feature_level->MinimumFeatureLevel ;; names p2: iid->riid ;; names p3: device->ppDevice
+D3D12CreateRootSignatureDeserializer	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSizeInBytes ;; names p2: iid->pRootSignatureDeserializerInterface ;; names p3: deserializer->ppRootSignatureDeserializer
+D3D12CreateVersionedRootSignatureDeserializer	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSizeInBytes ;; names p2: iid->pRootSignatureDeserializerInterface ;; names p3: deserializer->ppRootSignatureDeserializer
+D3D12EnableExperimentalFeatures	names	names p0: feature_count->NumFeatures ;; names p1: iids->pIIDs ;; names p2: configurations->pConfigurationStructs ;; names p3: configurations_sizes->pConfigurationStructSizes
+D3D12GetDebugInterface	names	names p0: iid->riid ;; names p1: debug->ppvDebug
+D3D12GetInterface	names	names p0: clsid->rclsid ;; names p1: iid->riid ;; names p2: debug->ppvDebug
+D3D12SerializeRootSignature	names	names p0: root_signature_desc->pRootSignature ;; names p1: version->Version ;; names p2: blob->ppBlob ;; names p3: error_blob->ppErrorBlob
+D3D12SerializeVersionedRootSignature	names	names p0: root_signature_desc->pRootSignature ;; names p1: blob->ppBlob ;; names p2: error_blob->ppErrorBlob
+D3DPERF_BeginEvent	typedef	names p0: color->col ;; typedef p1: *const (WCHAR=>wchar_t=>unsigned short) | LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p1: name->wszName
+D3DPERF_EndEvent	identical	
+D3DPERF_GetStatus	identical	
+D3DPERF_QueryRepeatFrame	typedef	typedef return: WINBOOL=>int | BOOL=>int
+D3DPERF_SetMarker	typedef	names p0: color->col ;; typedef p1: *const (WCHAR=>wchar_t=>unsigned short) | LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p1: name->wszName
+D3DPERF_SetOptions	abi	abi return: void | int ;; names p0: options->dwOptions
+D3DPERF_SetRegion	typedef	names p0: color->col ;; typedef p1: *const (WCHAR=>wchar_t=>unsigned short) | LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p1: name->wszName
+Direct3DCreate9	names	names p0: sdk_version->SDKVersion
+Direct3DCreate9Ex	names	names p0: sdk_version->SDKVersion ;; names p1: d3d9ex->unnamedParam2
+D3DCompile	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; typedef p2: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p2: filename->pSourceName ;; names p3: defines->pDefines ;; names p4: include->pInclude ;; typedef p5: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p5: entrypoint->pEntrypoint ;; typedef p6: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p6: target->pTarget ;; names p7: sflags->Flags1 ;; names p8: eflags->Flags2 ;; names p9: shader->ppCode ;; names p10: error_messages->ppErrorMsgs
+D3DCompile2	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; typedef p2: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p2: filename->pSourceName ;; names p3: defines->pDefines ;; names p4: include->pInclude ;; typedef p5: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p5: entrypoint->pEntrypoint ;; typedef p6: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p6: target->pTarget ;; names p7: sflags->Flags1 ;; names p8: eflags->Flags2 ;; names p9: secondary_flags->SecondaryDataFlags ;; typedef p10: *const (void) | LPCVOID=>*const (void) ;; names p10: secondary_data->pSecondaryData ;; names p11: secondary_data_size->SecondaryDataSize ;; names p12: shader->ppCode ;; names p13: error_messages->ppErrorMsgs
+D3DCompileFromFile	typedef	typedef p0: *const (WCHAR=>wchar_t=>unsigned short) | LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p0: filename->pFileName ;; names p1: defines->pDefines ;; names p2: includes->pInclude ;; typedef p3: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p3: entrypoint->pEntrypoint ;; typedef p4: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p4: target->pTarget ;; names p5: flags1->Flags1 ;; names p6: flags2->Flags2 ;; names p7: code->ppCode ;; names p8: errors->ppErrorMsgs
+D3DCreateBlob	names	names p0: data_size->Size ;; names p1: blob->ppBlob
+D3DCreateFunctionLinkingGraph	names	names p0: flags->uFlags ;; names p1: graph->ppFunctionLinkingGraph
+D3DCreateLinker	names	names p0: linker->ppLinker
+D3DDisassemble	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; names p2: flags->Flags ;; typedef p3: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p3: comments->szComments ;; names p4: disassembly->ppDisassembly
+D3DGetBlobPart	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; names p2: part->Part ;; names p3: flags->Flags ;; names p4: blob->ppPart
+D3DGetDebugInfo	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; names p2: blob->ppDebugInfo
+D3DGetInputAndOutputSignatureBlob	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; names p2: blob->ppSignatureBlob
+D3DGetInputSignatureBlob	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; names p2: blob->ppSignatureBlob
+D3DGetOutputSignatureBlob	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; names p2: blob->ppSignatureBlob
+D3DLoadModule	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: size->cbSrcDataSize ;; names p2: module->ppModule
+D3DPreprocess	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: size->SrcDataSize ;; typedef p2: *const (char) | LPCSTR=>*const (CHAR=>char) ;; names p2: filename->pSourceName ;; names p3: defines->pDefines ;; names p4: include->pInclude ;; names p5: shader->ppCodeText ;; names p6: error_messages->ppErrorMsgs
+D3DReadFileToBlob	typedef	typedef p0: *const (WCHAR=>wchar_t=>unsigned short) | LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p0: filename->pFileName ;; names p1: contents->ppContents
+D3DReflect	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pSrcData ;; names p1: data_size->SrcDataSize ;; names p2: riid->pInterface ;; names p3: reflector->ppReflector
+D3DStripShader	typedef	typedef p0: *const (void) | LPCVOID=>*const (void) ;; names p0: data->pShaderBytecode ;; names p1: data_size->BytecodeLength ;; names p2: flags->uStripFlags ;; names p3: blob->ppStrippedBlob
+D3DWriteBlobToFile	typedef	names p0: blob->pBlob ;; typedef p1: *const (WCHAR=>wchar_t=>unsigned short) | LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p1: filename->pFileName ;; typedef p2: WINBOOL=>int | BOOL=>int ;; names p2: overwrite->bOverwrite
+DirectDrawCreate	names	names p0: -->lpGUID ;; names p1: -->lplpDD ;; names p2: -->pUnkOuter
+DirectDrawCreateClipper	names	names p0: -->dwFlags ;; names p1: -->lplpDDClipper ;; names p2: -->pUnkOuter
+DirectDrawCreateEx	names	names p0: -->lpGuid ;; names p1: -->lplpDD ;; names p2: -->iid ;; names p3: -->pUnkOuter
+DirectDrawEnumerateA	typedef	typedef p0: LPDDENUMCALLBACKA=>*(fn Stdcall(*(GUID=>struct _GUID), LPSTR=>*(CHAR=>char), LPSTR=>*(CHAR=>char), LPVOID=>*(void)) -> WINBOOL=>int) | LPDDENUMCALLBACKA=>*(fn Stdcall(*(GUID=>struct _GUID), LPSTR=>*(CHAR=>char), LPSTR=>*(CHAR=>char), LPVOID=>*(void)) -> BOOL=>int) ;; names p0: -->lpCallback ;; names p1: -->lpContext
+DirectDrawEnumerateExA	typedef	typedef p0: LPDDENUMCALLBACKEXA=>*(fn Stdcall(*(GUID=>struct _GUID), LPSTR=>*(CHAR=>char), LPSTR=>*(CHAR=>char), LPVOID=>*(void), HMONITOR=>HANDLE) -> WINBOOL=>int) | LPDDENUMCALLBACKEXA=>*(fn Stdcall(*(GUID=>struct _GUID), LPSTR=>*(CHAR=>char), LPSTR=>*(CHAR=>char), LPVOID=>*(void), HMONITOR=>HANDLE) -> BOOL=>int)
+DirectDrawEnumerateExW	typedef	typedef p0: LPDDENUMCALLBACKEXW=>*(fn Stdcall(*(GUID=>struct _GUID), LPWSTR=>*(WCHAR=>wchar_t=>unsigned short), LPWSTR=>*(WCHAR=>wchar_t=>unsigned short), LPVOID=>*(void), HMONITOR=>HANDLE) -> WINBOOL=>int) | LPDDENUMCALLBACKEXW=>*(fn Stdcall(*(GUID=>struct _GUID), LPWSTR=>*(WCHAR=>wchar_t=>unsigned short), LPWSTR=>*(WCHAR=>wchar_t=>unsigned short), LPVOID=>*(void), HMONITOR=>HANDLE) -> BOOL=>int)
+DirectDrawEnumerateW	typedef	typedef p0: LPDDENUMCALLBACKW=>*(fn Stdcall(*(GUID=>struct _GUID), LPWSTR=>*(WCHAR=>wchar_t=>unsigned short), LPWSTR=>*(WCHAR=>wchar_t=>unsigned short), LPVOID=>*(void)) -> WINBOOL=>int) | LPDDENUMCALLBACKW=>*(fn Stdcall(*(GUID=>struct _GUID), LPWSTR=>*(WCHAR=>wchar_t=>unsigned short), LPWSTR=>*(WCHAR=>wchar_t=>unsigned short), LPVOID=>*(void)) -> BOOL=>int) ;; names p0: -->lpCallback ;; names p1: -->lpContext
+DirectInput8Create	names	names p0: -->hinst ;; names p1: -->dwVersion ;; names p2: -->riidltf ;; names p3: -->ppvOut ;; names p4: -->punkOuter
+GetdfDIJoystick	missing	old: LPCDIDATAFORMAT=>*const (DIDATAFORMAT=>struct _DIDATAFORMAT) (0 params)
+DirectSoundCaptureCreate	names	names p0: lpGUID->lpcGUID ;; names p1: ppDSC->lplpDSC
+DirectSoundCaptureCreate8	tag	names p0: lpGUID->lpcGUID ;; tag p1: *(LPDIRECTSOUNDCAPTURE8=>*(struct IDirectSoundCapture)) | *(LPDIRECTSOUNDCAPTURE8=>*(struct IDirectSoundCapture8)) ;; names p1: ppDSC8->lplpDSC
+DirectSoundCaptureEnumerateA	typedef	typedef p0: LPDSENUMCALLBACKA=>*(fn Stdcall(LPGUID=>*(GUID=>struct _GUID), LPCSTR=>*const (CHAR=>char), LPCSTR=>*const (CHAR=>char), LPVOID=>*(void)) -> WINBOOL=>int) | LPDSENUMCALLBACKA=>*(fn Stdcall(LPGUID=>*(GUID=>struct _GUID), LPCSTR=>*const (CHAR=>char), LPCSTR=>*const (CHAR=>char), LPVOID=>*(void)) -> BOOL=>int) ;; names p0: -->lpDSEnumCallback ;; names p1: -->lpContext
+DirectSoundCaptureEnumerateW	typedef	typedef p0: LPDSENUMCALLBACKW=>*(fn Stdcall(LPGUID=>*(GUID=>struct _GUID), LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short), LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short), LPVOID=>*(void)) -> WINBOOL=>int) | LPDSENUMCALLBACKW=>*(fn Stdcall(LPGUID=>*(GUID=>struct _GUID), LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short), LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short), LPVOID=>*(void)) -> BOOL=>int) ;; names p0: -->lpDSEnumCallback ;; names p1: -->lpContext
+DirectSoundCreate	const	const p0: LPCGUID=>*const (GUID=>struct _GUID) | LPGUID=>*(GUID=>struct _GUID) ;; names p0: lpGUID->lpGuid
+DirectSoundCreate8	names	names p0: lpGUID->lpcGuidDevice
+DirectSoundEnumerateA	typedef	typedef p0: LPDSENUMCALLBACKA=>*(fn Stdcall(LPGUID=>*(GUID=>struct _GUID), LPCSTR=>*const (CHAR=>char), LPCSTR=>*const (CHAR=>char), LPVOID=>*(void)) -> WINBOOL=>int) | LPDSENUMCALLBACKA=>*(fn Stdcall(LPGUID=>*(GUID=>struct _GUID), LPCSTR=>*const (CHAR=>char), LPCSTR=>*const (CHAR=>char), LPVOID=>*(void)) -> BOOL=>int) ;; names p0: -->lpDSEnumCallback ;; names p1: -->lpContext
+DirectSoundEnumerateW	typedef	typedef p0: LPDSENUMCALLBACKW=>*(fn Stdcall(LPGUID=>*(GUID=>struct _GUID), LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short), LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short), LPVOID=>*(void)) -> WINBOOL=>int) | LPDSENUMCALLBACKW=>*(fn Stdcall(LPGUID=>*(GUID=>struct _GUID), LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short), LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short), LPVOID=>*(void)) -> BOOL=>int) ;; names p0: -->lpDSEnumCallback ;; names p1: -->lpContext
+DirectSoundFullDuplexCreate	tag	tag p2: LPCDSCBUFFERDESC=>*const (DSCBUFFERDESC=>struct _DSCBUFFERDESC) | LPCDSCBUFFERDESC=>*const (struct DSCBUFFERDESC) ;; tag p3: LPCDSBUFFERDESC=>*const (DSBUFFERDESC=>struct _DSBUFFERDESC) | LPCDSBUFFERDESC=>*const (struct DSBUFFERDESC)
+GetDeviceID	names	names p0: lpGuidSrc->pGuidSrc ;; names p1: lpGuidDest->pGuidDest
+DWriteCreateFactory	names	names p0: -->factoryType ;; names p1: -->iid ;; names p2: -->factory
+CreateDXGIFactory	names	names p1: factory->ppFactory
+CreateDXGIFactory1	names	names p1: factory->ppFactory
+DXVA2CreateDirect3DDeviceManager9	names	names p1: ppDXVAManager->ppDeviceManager
+DXVA2CreateVideoService	identical	
+AMGetErrorTextA	names	names p0: -->hr ;; names p1: -->pbuffer ;; names p2: -->MaxLen
+AMGetErrorTextW	names	names p0: -->hr ;; names p1: -->pbuffer ;; names p2: -->MaxLen
+MFCreateSinkWriterFromMediaSink	names	names p0: sink->pMediaSink ;; names p1: attributes->pAttributes ;; names p2: writer->ppSinkWriter
+MFCreateSinkWriterFromURL	typedef	typedef p0: *const (WCHAR=>wchar_t=>unsigned short) | LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p0: url->pwszOutputURL ;; names p1: bytestream->pByteStream ;; names p2: attributes->pAttributes ;; names p3: writer->ppSinkWriter
+MFCreateSourceReaderFromByteStream	names	names p0: stream->pByteStream ;; names p1: attributes->pAttributes ;; names p2: reader->ppSourceReader
+MFCreateSourceReaderFromMediaSource	names	names p0: source->pMediaSource ;; names p1: attributes->pAttributes ;; names p2: reader->ppSourceReader
+MFCreateSourceReaderFromURL	typedef	typedef p0: *const (WCHAR=>wchar_t=>unsigned short) | LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p0: url->pwszURL ;; names p1: attributes->pAttributes ;; names p2: reader->ppSourceReader
+MFCreateTransformActivate	names	names p0: activate->ppActivate
+ActivateAudioInterfaceAsync	typedef	typedef p0: *const (WCHAR=>wchar_t=>unsigned short) | LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p0: path->deviceInterfacePath ;; names p2: params->activationParams ;; names p3: done_handler->completionHandler ;; names p4: op->activationOperation
+CryptCATAdminAcquireContext	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->phCatAdmin ;; names p1: -->pgSubsystem ;; names p2: -->dwFlags
+CryptCATAdminAcquireContext2	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->phCatAdmin ;; names p1: -->pgSubsystem ;; typedef p2: *const (WCHAR=>wchar_t=>unsigned short) | PCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) ;; names p2: -->pwszHashAlgorithm ;; typedef p3: *const (CERT_STRONG_SIGN_PARA=>struct _CERT_STRONG_SIGN_PARA) | PCCERT_STRONG_SIGN_PARA=>*const (CERT_STRONG_SIGN_PARA=>struct _CERT_STRONG_SIGN_PARA) ;; names p3: -->pStrongHashPolicy ;; names p4: -->dwFlags
+CryptCATAdminAddCatalog	names	names p0: -->hCatAdmin ;; names p1: -->pwszCatalogFile ;; names p2: -->pwszSelectBaseName ;; names p3: -->dwFlags
+CryptCATAdminCalcHashFromFileHandle	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hFile ;; names p1: -->pcbHash ;; names p2: -->pbHash ;; names p3: -->dwFlags
+CryptCATAdminCalcHashFromFileHandle2	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hCatAdmin ;; names p1: -->hFile ;; names p2: -->pcbHash ;; names p3: -->pbHash ;; names p4: -->dwFlags
+CryptCATAdminEnumCatalogFromHash	names	names p0: -->hCatAdmin ;; names p1: -->pbHash ;; names p2: -->cbHash ;; names p3: -->dwFlags ;; names p4: -->phPrevCatInfo
+CryptCATAdminReleaseCatalogContext	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hCatAdmin ;; names p1: -->hCatInfo ;; names p2: -->dwFlags
+CryptCATAdminReleaseContext	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hCatAdmin ;; names p1: -->dwFlags
+CryptCATAdminRemoveCatalog	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hCatAdmin ;; names p1: -->pwszCatalogFile ;; names p2: -->dwFlags
+CryptCATAdminResolveCatalogPath	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hCatAdmin ;; names p1: -->pwszCatalogFile ;; names p2: -->psCatInfo ;; names p3: -->dwFlags
+CryptCATCDFClose	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->pCDF
+CryptCATCDFEnumCatAttributes	names	names p0: -->pCDF ;; names p1: -->pPrevAttr ;; names p2: -->pfnParseError
+CryptCATCDFEnumMembersByCDFTagEx	typedef	names p0: -->pCDF ;; names p1: -->pwszPrevCDFTag ;; names p2: -->pfnParseError ;; names p3: -->ppMember ;; typedef p4: WINBOOL=>int | BOOL=>int ;; names p4: -->fContinueOnError ;; names p5: -->pvReserved
+CryptCATCDFOpen	names	names p0: -->pwszFilePath ;; names p1: -->pfnParseError
+CryptCATCatalogInfoFromContext	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hCatInfo ;; names p1: -->psCatInfo ;; names p2: -->dwFlags
+CryptCATClose	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hCatalog
+CryptCATEnumerateAttr	names	names p0: -->hCatalog ;; names p1: -->pCatMember ;; names p2: -->pPrevAttr
+CryptCATEnumerateCatAttr	names	names p0: -->hCatalog ;; names p1: -->pPrevAttr
+CryptCATEnumerateMember	names	names p0: -->hCatalog ;; names p1: -->pPrevMember
+CryptCATGetAttrInfo	names	names p0: -->hCatalog ;; names p1: -->pCatMember ;; names p2: -->pwszReferenceTag
+CryptCATGetCatAttrInfo	missing	old: *(CRYPTCATATTRIBUTE=>struct CRYPTCATATTRIBUTE_) (2 params)
+CryptCATGetMemberInfo	names	names p0: -->hCatalog ;; names p1: -->pwszReferenceTag
+CryptCATOpen	names	names p0: -->pwszFileName ;; names p1: -->fdwOpenFlags ;; names p2: -->hProv ;; names p3: -->dwPublicVersion ;; names p4: -->dwEncodingType
+CryptCATPersistStore	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: catalog->hCatalog
+CryptCATPutAttrInfo	typedef	names p0: catalog->hCatalog ;; names p1: member->pCatMember ;; typedef p2: *(WCHAR=>wchar_t=>unsigned short) | LPWSTR=>*(WCHAR=>wchar_t=>unsigned short) ;; names p2: name->pwszReferenceTag ;; names p3: flags->dwAttrTypeAndAction ;; names p4: size->cbData ;; names p5: data->pbData
+CryptCATPutCatAttrInfo	typedef	names p0: catalog->hCatalog ;; typedef p1: *(WCHAR=>wchar_t=>unsigned short) | LPWSTR=>*(WCHAR=>wchar_t=>unsigned short) ;; names p1: name->pwszReferenceTag ;; names p2: flags->dwAttrTypeAndAction ;; names p3: size->cbData ;; names p4: data->pbData
+CryptCATPutMemberInfo	typedef	names p0: catalog->hCatalog ;; typedef p1: *(WCHAR=>wchar_t=>unsigned short) | LPWSTR=>*(WCHAR=>wchar_t=>unsigned short) ;; names p1: filename->pwszFileName ;; typedef p2: *(WCHAR=>wchar_t=>unsigned short) | LPWSTR=>*(WCHAR=>wchar_t=>unsigned short) ;; names p2: member->pwszReferenceTag ;; names p3: subject->pgSubjectType ;; names p4: version->dwCertVersion ;; names p5: size->cbSIPIndirectData ;; names p6: data->pbSIPIndirectData
+TF_CreateInputProcessorProfiles	identical	
+TF_CreateLangBarItemMgr	identical	
+TF_CreateLangBarMgr	identical	
+TF_CreateThreadMgr	identical	
+TF_GetThreadMgr	identical	
+TF_InvalidAssemblyListCacheIfExist	identical	
+InitPropVariantFromBuffer	identical	
+InitPropVariantFromCLSID	identical	
+InitPropVariantFromFileTime	identical	
+InitPropVariantFromGUIDAsString	identical	
+InitPropVariantFromStringVector	names	names p0: strs->prgsz ;; names p1: count->cElems
+InitVariantFromBuffer	identical	
+InitVariantFromFileTime	names	names p0: ft->pft ;; names p1: var->pvar
+InitVariantFromGUIDAsString	identical	
+PropVariantChangeType	identical	
+PropVariantCompareEx	pointee	typedef return: INT=>int | int ;; pointee p2: PROPVAR_COMPARE_UNIT=>int | PROPVAR_COMPARE_UNIT=>enum PROPVAR_COMPARE_UNIT ;; names p2: uint->unit
+PropVariantGetStringElem	typedef	names p1: idx->iElem ;; typedef p2: *(*(WCHAR=>wchar_t=>unsigned short)) | *(PWSTR=>*(WCHAR=>wchar_t=>unsigned short)) ;; names p2: ret->ppszVal
+PropVariantToBSTR	names	names p1: bstr->pbstrOut
+PropVariantToBoolean	typedef	typedef p1: *(WINBOOL=>int) | *(BOOL=>int) ;; names p1: ret->pfRet
+PropVariantToBuffer	names	names p0: propvarIn->propvar ;; names p1: ret->pv
+PropVariantToDouble	typedef	typedef p1: *(double) | *(DOUBLE=>double) ;; names p1: ret->pdblRet
+PropVariantToFileTime	names	names p1: flags->pstfOut ;; names p2: out->pftOut
+PropVariantToGUID	names	names p0: ppropvar->propvar ;; names p1: guid->pguid
+PropVariantToInt16	names	names p1: ret->piRet
+PropVariantToInt32	names	names p1: ret->plRet
+PropVariantToInt64	names	names p1: ret->pllRet
+PropVariantToString	names	names p0: propvarIn->propvar ;; names p1: ret->psz
+PropVariantToStringAlloc	typedef	names p0: propvarIn->propvar ;; typedef p1: *(*(WCHAR=>wchar_t=>unsigned short)) | *(PWSTR=>*(WCHAR=>wchar_t=>unsigned short)) ;; names p1: ret->ppszOut
+PropVariantToStringWithDefault	identical	
+PropVariantToUInt16	names	names p1: ret->puiRet
+PropVariantToUInt32	names	names p1: ret->pulRet
+PropVariantToUInt32Vector	names	names p1: buffer->prgn ;; names p2: size->crgn ;; names p3: count->pcElem
+PropVariantToUInt32WithDefault	names	names p1: uLDefault->ulDefault
+PropVariantToUInt64	names	names p1: ret->pullRet
+PropVariantToVariant	names	names p0: propvar->pPropVar ;; names p1: var->pVar
+StgDeserializePropVariant	names	names p1: cbmax->cbMax
+StgSerializePropVariant	names	names p1: ppprop->ppProp
+VariantToGUID	names	names p0: pvar->varIn ;; names p1: guid->pguid
+VariantToPropVariant	names	names p0: var->pVar ;; names p1: propvar->pPropVar
+VariantToString	names	names p0: var->varIn ;; names p1: ret->pszBuf ;; names p2: cch->cchBuf
+VariantToStringWithDefault	names	names p0: pvar->varIn
+TTDeleteEmbeddedFont	names	names p0: -->hFontReference ;; names p1: -->ulFlags ;; names p2: -->pulStatus
+TTGetEmbeddingType	names	names p0: -->hDC ;; names p1: -->pulEmbedType
+TTIsEmbeddingEnabled	typedef	names p0: hdc->hDC ;; typedef p1: *(WINBOOL=>int) | *(BOOL=>int) ;; names p1: enabled->pbEnabled
+TTIsEmbeddingEnabledForFacename	typedef	names p0: facename->lpszFacename ;; typedef p1: *(WINBOOL=>int) | *(BOOL=>int) ;; names p1: enabled->pbEnabled
+TTLoadEmbeddedFont	pointee	names p0: -->phFontReference ;; names p1: -->ulFlags ;; names p2: -->pulPrivStatus ;; names p3: -->ulPrivs ;; names p4: -->pulStatus ;; pointee p5: READEMBEDPROC=>*(fn C(*(void), *(void), ULONG=>unsigned long) -> ULONG=>unsigned long) | READEMBEDPROC=>*(void) ;; names p5: -->lpfnReadFromStream ;; names p6: -->lpvReadStream ;; names p7: -->szWinFamilyName ;; names p8: -->szMacFamilyName ;; names p9: -->pTTLoadInfo
+UiaAddEvent	typedef	typedef p0: HUIANODE=>HANDLE | HUIANODE=>HANDLE=>HANDLE ;; names p0: huianode->hnode ;; names p1: event_id->eventId ;; typedef p2: *(UiaEventCallback=>fn Stdcall(*(struct UiaEventArgs), *(SAFEARRAY=>struct tagSAFEARRAY), BSTR=>*(OLECHAR=>WCHAR=>wchar_t=>unsigned short)) -> void) | *(UiaEventCallback=>fn Stdcall(*(UiaEventArgs=>struct UiaEventArgs), *(SAFEARRAY=>struct tagSAFEARRAY), BSTR=>*(OLECHAR=>WCHAR=>wchar_t=>unsigned short)) -> void) ;; names p2: callback->pCallback ;; typedef p3: enum TreeScope | TreeScope=>enum TreeScope ;; names p4: prop_ids->pProperties ;; names p5: prop_ids_count->cProperties ;; typedef p6: *(struct UiaCacheRequest) | *(UiaCacheRequest=>struct UiaCacheRequest) ;; names p6: cache_req->pRequest ;; typedef p7: *(HUIAEVENT=>HANDLE) | *(HUIAEVENT=>HANDLE=>HANDLE) ;; names p7: huiaevent->phEvent
+UiaClientsAreListening	typedef	typedef return: WINBOOL=>int | BOOL=>int
+UiaDisconnectProvider	names	names p0: elprov->pProvider
+UiaEventAddWindow	typedef	typedef p0: HUIAEVENT=>HANDLE | HUIAEVENT=>HANDLE=>HANDLE ;; names p0: huiaevent->hEvent
+UiaEventRemoveWindow	typedef	typedef p0: HUIAEVENT=>HANDLE | HUIAEVENT=>HANDLE=>HANDLE ;; names p0: huiaevent->hEvent
+UiaFind	typedef	typedef p0: HUIANODE=>HANDLE | HUIANODE=>HANDLE=>HANDLE ;; names p0: huianode->hnode ;; typedef p1: *(struct UiaFindParams) | *(UiaFindParams=>struct UiaFindParams) ;; names p1: find_params->pParams ;; typedef p2: *(struct UiaCacheRequest) | *(UiaCacheRequest=>struct UiaCacheRequest) ;; names p2: cache_req->pRequest ;; names p3: out_req->ppRequestedData ;; names p4: out_offsets->ppOffsets ;; names p5: out_tree_structs->ppTreeStructures
+UiaGetPropertyValue	typedef	typedef p0: HUIANODE=>HANDLE | HUIANODE=>HANDLE=>HANDLE ;; names p0: huianode->hnode ;; names p1: prop_id->propertyId ;; names p2: out_val->pValue
+UiaGetReservedMixedAttributeValue	names	names p0: value->punkMixedAttributeValue
+UiaGetReservedNotSupportedValue	names	names p0: value->punkNotSupportedValue
+UiaGetRootNode	typedef	typedef p0: *(HUIANODE=>HANDLE) | *(HUIANODE=>HANDLE=>HANDLE) ;; names p0: huianode->phnode
+UiaGetRuntimeId	typedef	typedef p0: HUIANODE=>HANDLE | HUIANODE=>HANDLE=>HANDLE ;; names p0: huianode->hnode ;; names p1: runtime_id->pruntimeId
+UiaGetUpdatedCache	typedef	typedef p0: HUIANODE=>HANDLE | HUIANODE=>HANDLE=>HANDLE ;; names p0: huianode->hnode ;; typedef p1: *(struct UiaCacheRequest) | *(UiaCacheRequest=>struct UiaCacheRequest) ;; names p1: cache_req->pRequest ;; typedef p2: enum NormalizeState | NormalizeState=>enum NormalizeState ;; names p2: normalize_state->normalizeState ;; typedef p3: *(struct UiaCondition) | *(UiaCondition=>struct UiaCondition) ;; names p3: normalize_cond->pNormalizeCondition ;; names p4: out_req->ppRequestedData ;; names p5: tree_struct->ppTreeStructure
+UiaHUiaNodeFromVariant	typedef	names p0: in_val->pvar ;; typedef p1: *(HUIANODE=>HANDLE) | *(HUIANODE=>HANDLE=>HANDLE) ;; names p1: huianode->phnode
+UiaHasServerSideProvider	typedef	typedef return: WINBOOL=>int | BOOL=>int
+UiaHostProviderFromHwnd	names	names p1: elprov->ppProvider
+UiaLookupId	typedef	typedef p0: enum AutomationIdentifierType | AutomationIdentifierType=>enum AutomationIdentifierType ;; names p1: guid->pGuid
+UiaNavigate	typedef	typedef p0: HUIANODE=>HANDLE | HUIANODE=>HANDLE=>HANDLE ;; names p0: huianode->hnode ;; typedef p1: enum NavigateDirection | NavigateDirection=>enum NavigateDirection ;; names p1: dir->direction ;; typedef p2: *(struct UiaCondition) | *(UiaCondition=>struct UiaCondition) ;; names p2: nav_condition->pCondition ;; typedef p3: *(struct UiaCacheRequest) | *(UiaCacheRequest=>struct UiaCacheRequest) ;; names p3: cache_req->pRequest ;; names p4: out_req->ppRequestedData ;; names p5: tree_struct->ppTreeStructure
+UiaNodeFromFocus	typedef	typedef p0: *(struct UiaCacheRequest) | *(UiaCacheRequest=>struct UiaCacheRequest) ;; names p0: cache_req->pRequest ;; names p1: out_req->ppRequestedData ;; names p2: tree_struct->ppTreeStructure
+UiaNodeFromHandle	typedef	typedef p1: *(HUIANODE=>HANDLE) | *(HUIANODE=>HANDLE=>HANDLE) ;; names p1: huianode->phnode
+UiaNodeFromProvider	typedef	names p0: elprov->pProvider ;; typedef p1: *(HUIANODE=>HANDLE) | *(HUIANODE=>HANDLE=>HANDLE) ;; names p1: huianode->phnode
+UiaNodeRelease	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; typedef p0: HUIANODE=>HANDLE | HUIANODE=>HANDLE=>HANDLE ;; names p0: huianode->hnode
+UiaPatternRelease	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; typedef p0: HUIAPATTERNOBJECT=>HANDLE | HUIAPATTERNOBJECT=>HANDLE=>HANDLE
+UiaProviderFromIAccessible	typedef	names p0: acc->pAccessible ;; typedef p1: LONG=>long | long ;; names p1: child_id->idChild ;; names p2: flags->dwFlags ;; names p3: elprov->ppProvider
+UiaRaiseAsyncContentLoadedEvent	typedef	names p0: provider->pProvider ;; typedef p1: enum AsyncContentLoadedState | AsyncContentLoadedState=>enum AsyncContentLoadedState ;; names p1: async_content_loaded_state->asyncContentLoadedState ;; names p2: percent_complete->percentComplete
+UiaRaiseAutomationEvent	names	names p0: provider->pProvider
+UiaRaiseAutomationPropertyChangedEvent	names	names p0: -->pProvider ;; names p1: -->id ;; names p2: -->oldValue ;; names p3: -->newValue
+UiaRaiseChangesEvent	typedef	names p0: provider->pProvider ;; names p1: event_id_count->eventIdCount ;; typedef p2: *(struct UiaChangeInfo) | *(UiaChangeInfo=>struct UiaChangeInfo) ;; names p2: uia_changes->pUiaChanges
+UiaRaiseNotificationEvent	typedef	typedef p1: enum NotificationKind | NotificationKind=>enum NotificationKind ;; names p1: notification_kind->notificationKind ;; typedef p2: enum NotificationProcessing | NotificationProcessing=>enum NotificationProcessing ;; names p2: notification_processing->notificationProcessing ;; names p3: display_str->displayString ;; names p4: activity_id->activityId
+UiaRaiseStructureChangedEvent	typedef	names p0: provider->pProvider ;; typedef p1: enum StructureChangeType | StructureChangeType=>enum StructureChangeType ;; names p1: struct_change_type->structureChangeType ;; names p2: runtime_id->pRuntimeId ;; names p3: runtime_id_len->cRuntimeIdLen
+UiaRaiseTextEditTextChangedEvent	typedef	names p0: provider->pProvider ;; typedef p1: enum TextEditChangeType | TextEditChangeType=>enum TextEditChangeType ;; names p1: text_edit_change_type->textEditChangeType ;; names p2: changed_data->pChangedData
+UiaRegisterProviderCallback	typedef	typedef p0: *(UiaProviderCallback=>fn Stdcall(HWND=>HANDLE, enum ProviderType) -> *(SAFEARRAY=>struct tagSAFEARRAY)) | *(UiaProviderCallback=>fn Stdcall(HWND=>HANDLE, ProviderType=>enum ProviderType) -> *(SAFEARRAY=>struct tagSAFEARRAY))
+UiaRemoveEvent	typedef	typedef p0: HUIAEVENT=>HANDLE | HUIAEVENT=>HANDLE=>HANDLE ;; names p0: huiaevent->hEvent
+UiaReturnRawElementProvider	names	names p3: elprov->el
+UiaTextRangeRelease	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; typedef p0: HUIATEXTRANGE=>HANDLE | HUIATEXTRANGE=>HANDLE=>HANDLE
+WsAbortServiceProxy	names	names p0: -->serviceProxy ;; names p1: -->error
+WsAcceptChannel	names	names p0: -->listener ;; names p1: -->channel ;; names p2: -->asyncContext ;; names p3: -->error
+WsAddCustomHeader	names	names p0: -->message ;; names p1: -->headerDescription ;; names p2: -->writeOption ;; names p3: -->value ;; names p4: -->valueSize ;; names p5: -->headerAttributes ;; names p6: -->error
+WsAddErrorString	names	names p0: -->error ;; names p1: -->string
+WsAddMappedHeader	names	names p0: -->message ;; names p1: -->headerName ;; names p2: -->valueType ;; names p3: -->writeOption ;; names p4: -->value ;; names p5: -->valueSize ;; names p6: -->error
+WsAddressMessage	names	names p0: -->message ;; names p1: -->address ;; names p2: -->error
+WsAlloc	names	names p0: -->heap ;; names p1: -->size ;; names p2: -->ptr ;; names p3: -->error
+WsCall	names	names p0: -->serviceProxy ;; names p1: -->operation ;; names p2: -->arguments ;; names p3: -->heap ;; names p4: -->callProperties ;; names p5: -->callPropertyCount ;; names p6: -->asyncContext ;; names p7: -->error
+WsCloseChannel	names	names p0: -->channel ;; names p1: -->asyncContext ;; names p2: -->error
+WsCloseListener	names	names p0: -->listener ;; names p1: -->asyncContext ;; names p2: -->error
+WsCloseServiceProxy	names	names p0: -->serviceProxy ;; names p1: -->asyncContext ;; names p2: -->error
+WsCombineUrl	names	names p0: -->baseUrl ;; names p1: -->referenceUrl ;; names p2: -->flags ;; names p3: -->heap ;; names p4: -->resultUrl ;; names p5: -->error
+WsCopyNode	names	names p0: -->writer ;; names p1: -->reader ;; names p2: -->error
+WsCreateChannel	names	names p0: -->channelType ;; names p1: -->channelBinding ;; names p2: -->properties ;; names p3: -->propertyCount ;; names p4: -->securityDescription ;; names p5: -->channel ;; names p6: -->error
+WsCreateChannelForListener	names	names p0: -->listener ;; names p1: -->properties ;; names p2: -->propertyCount ;; names p3: -->channel ;; names p4: -->error
+WsCreateError	names	names p0: -->properties ;; names p1: -->propertyCount ;; names p2: -->error
+WsCreateHeap	names	names p0: -->maxSize ;; names p1: -->trimSize ;; names p2: -->properties ;; names p3: -->propertyCount ;; names p4: -->heap ;; names p5: -->error
+WsCreateListener	names	names p0: -->channelType ;; names p1: -->channelBinding ;; names p2: -->properties ;; names p3: -->propertyCount ;; names p4: -->securityDescription ;; names p5: -->listener ;; names p6: -->error
+WsCreateMessage	names	names p0: -->envelopeVersion ;; names p1: -->addressingVersion ;; names p2: -->properties ;; names p3: -->propertyCount ;; names p4: -->message ;; names p5: -->error
+WsCreateMessageForChannel	names	names p0: -->channel ;; names p1: -->properties ;; names p2: -->propertyCount ;; names p3: -->message ;; names p4: -->error
+WsCreateReader	names	names p0: -->properties ;; names p1: -->propertyCount ;; names p2: -->reader ;; names p3: -->error
+WsCreateServiceProxy	names	names p0: -->channelType ;; names p1: -->channelBinding ;; names p2: -->securityDescription ;; names p3: -->properties ;; names p4: -->propertyCount ;; names p5: -->channelProperties ;; names p6: -->channelPropertyCount ;; names p7: -->serviceProxy ;; names p8: -->error
+WsCreateServiceProxyFromTemplate	names	names p0: -->channelType ;; names p1: -->properties ;; names p2: -->propertyCount ;; names p3: -->templateType ;; names p4: -->templateValue ;; names p5: -->templateSize ;; names p6: -->templateDescription ;; names p7: -->templateDescriptionSize ;; names p8: -->serviceProxy ;; names p9: -->error
+WsCreateWriter	names	names p0: -->properties ;; names p1: -->propertyCount ;; names p2: -->writer ;; names p3: -->error
+WsCreateXmlBuffer	names	names p0: -->heap ;; names p1: -->properties ;; names p2: -->propertyCount ;; names p3: -->buffer ;; names p4: -->error
+WsDateTimeToFileTime	names	names p0: -->dateTime ;; names p1: -->fileTime ;; names p2: -->error
+WsDecodeUrl	names	names p0: -->url ;; names p1: -->flags ;; names p2: -->heap ;; names p3: -->outUrl ;; names p4: -->error
+WsEncodeUrl	names	names p0: -->url ;; names p1: -->flags ;; names p2: -->heap ;; names p3: -->outUrl ;; names p4: -->error
+WsFileTimeToDateTime	names	names p0: -->fileTime ;; names p1: -->dateTime ;; names p2: -->error
+WsFillBody	names	names p0: -->message ;; names p1: -->minSize ;; names p2: -->asyncContext ;; names p3: -->error
+WsFillReader	names	names p0: -->reader ;; names p1: -->minSize ;; names p2: -->asyncContext ;; names p3: -->error
+WsFindAttribute	typedef	names p0: -->reader ;; names p1: -->localName ;; names p2: -->ns ;; typedef p3: WINBOOL=>int | BOOL=>int ;; names p3: -->required ;; names p4: -->attributeIndex ;; names p5: -->error
+WsFlushBody	names	names p0: -->message ;; names p1: -->minSize ;; names p2: -->asyncContext ;; names p3: -->error
+WsFlushWriter	names	names p0: -->writer ;; names p1: -->minSize ;; names p2: -->asyncContext ;; names p3: -->error
+WsFreeChannel	names	names p0: -->channel
+WsFreeError	names	names p0: -->error
+WsFreeHeap	names	names p0: -->heap
+WsFreeListener	names	names p0: -->listener
+WsFreeMessage	names	names p0: -->message
+WsFreeReader	names	names p0: -->reader
+WsFreeServiceProxy	names	names p0: -->serviceProxy
+WsFreeWriter	names	names p0: -->writer
+WsGetChannelProperty	names	names p0: -->channel ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsGetCustomHeader	names	names p0: -->message ;; names p1: -->customHeaderDescription ;; names p2: -->repeatingOption ;; names p3: -->headerIndex ;; names p4: -->readOption ;; names p5: -->heap ;; names p6: -->value ;; names p7: -->valueSize ;; names p8: -->headerAttributes ;; names p9: -->error
+WsGetDictionary	names	names p0: -->encoding ;; names p1: -->dictionary ;; names p2: -->error
+WsGetErrorProperty	names	names p0: -->error ;; names p1: -->id ;; names p2: -->buffer ;; names p3: -->bufferSize
+WsGetErrorString	names	names p0: -->error ;; names p1: -->index ;; names p2: -->string
+WsGetFaultErrorDetail	names	names p0: -->error ;; names p1: -->faultDetailDescription ;; names p2: -->readOption ;; names p3: -->heap ;; names p4: -->value ;; names p5: -->valueSize
+WsGetFaultErrorProperty	names	names p0: -->error ;; names p1: -->id ;; names p2: -->buffer ;; names p3: -->bufferSize
+WsGetHeader	names	names p0: -->message ;; names p1: -->headerType ;; names p2: -->valueType ;; names p3: -->readOption ;; names p4: -->heap ;; names p5: -->value ;; names p6: -->valueSize ;; names p7: -->error
+WsGetHeapProperty	names	names p0: -->heap ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsGetListenerProperty	names	names p0: -->listener ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsGetMappedHeader	names	names p0: -->message ;; names p1: -->headerName ;; names p2: -->repeatingOption ;; names p3: -->headerIndex ;; names p4: -->valueType ;; names p5: -->readOption ;; names p6: -->heap ;; names p7: -->value ;; names p8: -->valueSize ;; names p9: -->error
+WsGetMessageProperty	names	names p0: -->message ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsGetNamespaceFromPrefix	typedef	names p0: -->reader ;; names p1: -->prefix ;; typedef p2: WINBOOL=>int | BOOL=>int ;; names p2: -->required ;; names p3: -->ns ;; names p4: -->error
+WsGetPrefixFromNamespace	typedef	names p0: -->writer ;; names p1: -->ns ;; typedef p2: WINBOOL=>int | BOOL=>int ;; names p2: -->required ;; names p3: -->prefix ;; names p4: -->error
+WsGetReaderNode	names	names p0: -->xmlReader ;; names p1: -->node ;; names p2: -->error
+WsGetReaderPosition	names	names p0: -->reader ;; names p1: -->nodePosition ;; names p2: -->error
+WsGetReaderProperty	names	names p0: -->reader ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsGetServiceProxyProperty	names	names p0: -->serviceProxy ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsGetWriterPosition	names	names p0: -->writer ;; names p1: -->nodePosition ;; names p2: -->error
+WsGetWriterProperty	names	names p0: -->writer ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsGetXmlAttribute	names	names p0: -->reader ;; names p1: -->localName ;; names p2: -->heap ;; names p3: -->valueChars ;; names p4: -->valueCharCount ;; names p5: -->error
+WsInitializeMessage	names	names p0: -->message ;; names p1: -->initialization ;; names p2: -->sourceMessage ;; names p3: -->error
+WsMoveReader	typedef	names p0: -->reader ;; names p1: -->moveTo ;; typedef p2: *(WINBOOL=>int) | *(BOOL=>int) ;; names p2: -->found ;; names p3: -->error
+WsMoveWriter	typedef	names p0: -->writer ;; names p1: -->moveTo ;; typedef p2: *(WINBOOL=>int) | *(BOOL=>int) ;; names p2: -->found ;; names p3: -->error
+WsOpenChannel	names	names p0: -->channel ;; names p1: -->endpointAddress ;; names p2: -->asyncContext ;; names p3: -->error
+WsOpenListener	names	names p0: -->listener ;; names p1: -->url ;; names p2: -->asyncContext ;; names p3: -->error
+WsOpenServiceProxy	names	names p0: -->serviceProxy ;; names p1: -->address ;; names p2: -->asyncContext ;; names p3: -->error
+WsReadAttribute	names	names p0: -->reader ;; names p1: -->attributeDescription ;; names p2: -->readOption ;; names p3: -->heap ;; names p4: -->value ;; names p5: -->valueSize ;; names p6: -->error
+WsReadBody	names	names p0: -->message ;; names p1: -->bodyDescription ;; names p2: -->readOption ;; names p3: -->heap ;; names p4: -->value ;; names p5: -->valueSize ;; names p6: -->error
+WsReadBytes	names	names p0: -->reader ;; names p1: -->bytes ;; names p2: -->maxByteCount ;; names p3: -->actualByteCount ;; names p4: -->error
+WsReadChars	names	names p0: -->reader ;; names p1: -->chars ;; names p2: -->maxCharCount ;; names p3: -->actualCharCount ;; names p4: -->error
+WsReadCharsUtf8	names	names p0: -->reader ;; names p1: -->bytes ;; names p2: -->maxByteCount ;; names p3: -->actualByteCount ;; names p4: -->error
+WsReadElement	names	names p0: -->reader ;; names p1: -->elementDescription ;; names p2: -->readOption ;; names p3: -->heap ;; names p4: -->value ;; names p5: -->valueSize ;; names p6: -->error
+WsReadEndAttribute	names	names p0: -->reader ;; names p1: -->error
+WsReadEndElement	names	names p0: -->reader ;; names p1: -->error
+WsReadEnvelopeEnd	names	names p0: -->message ;; names p1: -->error
+WsReadEnvelopeStart	names	names p0: -->message ;; names p1: -->reader ;; names p2: -->doneCallback ;; names p3: -->doneCallbackState ;; names p4: -->error
+WsReadMessageEnd	names	names p0: -->channel ;; names p1: -->message ;; names p2: -->asyncContext ;; names p3: -->error
+WsReadMessageStart	names	names p0: -->channel ;; names p1: -->message ;; names p2: -->asyncContext ;; names p3: -->error
+WsReadNode	names	names p0: -->reader ;; names p1: -->error
+WsReadQualifiedName	names	names p0: -->reader ;; names p1: -->heap ;; names p2: -->prefix ;; names p3: -->localName ;; names p4: -->ns ;; names p5: -->error
+WsReadStartAttribute	names	names p0: -->reader ;; names p1: -->attributeIndex ;; names p2: -->error
+WsReadStartElement	names	names p0: -->reader ;; names p1: -->error
+WsReadToStartElement	typedef	names p0: -->reader ;; names p1: -->localName ;; names p2: -->ns ;; typedef p3: *(WINBOOL=>int) | *(BOOL=>int) ;; names p3: -->found ;; names p4: -->error
+WsReadType	names	names p0: -->reader ;; names p1: -->typeMapping ;; names p2: -->type ;; names p3: -->typeDescription ;; names p4: -->readOption ;; names p5: -->heap ;; names p6: -->value ;; names p7: -->valueSize ;; names p8: -->error
+WsReadValue	names	names p0: -->reader ;; names p1: -->valueType ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsReadXmlBuffer	names	names p0: -->reader ;; names p1: -->heap ;; names p2: -->xmlBuffer ;; names p3: -->error
+WsReceiveMessage	names	names p0: -->channel ;; names p1: -->message ;; names p2: -->messageDescriptions ;; names p3: -->messageDescriptionCount ;; names p4: -->receiveOption ;; names p5: -->readBodyOption ;; names p6: -->heap ;; names p7: -->value ;; names p8: -->valueSize ;; names p9: -->index ;; names p10: -->asyncContext ;; names p11: -->error
+WsRemoveCustomHeader	names	names p0: -->message ;; names p1: -->headerName ;; names p2: -->headerNs ;; names p3: -->error
+WsRemoveHeader	names	names p0: -->message ;; names p1: -->headerType ;; names p2: -->error
+WsRemoveMappedHeader	names	names p0: -->message ;; names p1: -->headerName ;; names p2: -->error
+WsRemoveNode	names	names p0: -->nodePosition ;; names p1: -->error
+WsRequestReply	names	names p0: -->channel ;; names p1: -->requestMessage ;; names p2: -->requestMessageDescription ;; names p3: -->writeOption ;; names p4: -->requestBodyValue ;; names p5: -->requestBodyValueSize ;; names p6: -->replyMessage ;; names p7: -->replyMessageDescription ;; names p8: -->readOption ;; names p9: -->heap ;; names p10: -->value ;; names p11: -->valueSize ;; names p12: -->asyncContext ;; names p13: -->error
+WsResetChannel	names	names p0: -->channel ;; names p1: -->error
+WsResetError	names	names p0: -->error
+WsResetHeap	names	names p0: -->heap ;; names p1: -->error
+WsResetListener	names	names p0: -->listener ;; names p1: -->error
+WsResetMessage	names	names p0: -->message ;; names p1: -->error
+WsResetServiceProxy	names	names p0: -->serviceProxy ;; names p1: -->error
+WsSendMessage	names	names p0: -->channel ;; names p1: -->message ;; names p2: -->messageDescription ;; names p3: -->writeOption ;; names p4: -->bodyValue ;; names p5: -->bodyValueSize ;; names p6: -->asyncContext ;; names p7: -->error
+WsSendReplyMessage	names	names p0: -->channel ;; names p1: -->replyMessage ;; names p2: -->replyMessageDescription ;; names p3: -->writeOption ;; names p4: -->replyBodyValue ;; names p5: -->replyBodyValueSize ;; names p6: -->requestMessage ;; names p7: -->asyncContext ;; names p8: -->error
+WsSetChannelProperty	names	names p0: -->channel ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsSetErrorProperty	names	names p0: -->error ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize
+WsSetFaultErrorProperty	names	names p0: -->error ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize
+WsSetHeader	names	names p0: -->message ;; names p1: -->headerType ;; names p2: -->valueType ;; names p3: -->writeOption ;; names p4: -->value ;; names p5: -->valueSize ;; names p6: -->error
+WsSetInput	names	names p0: -->reader ;; names p1: -->encoding ;; names p2: -->input ;; names p3: -->properties ;; names p4: -->propertyCount ;; names p5: -->error
+WsSetInputToBuffer	names	names p0: -->reader ;; names p1: -->buffer ;; names p2: -->properties ;; names p3: -->propertyCount ;; names p4: -->error
+WsSetListenerProperty	names	names p0: -->listener ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsSetMessageProperty	names	names p0: -->message ;; names p1: -->id ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsSetOutput	names	names p0: -->writer ;; names p1: -->encoding ;; names p2: -->output ;; names p3: -->properties ;; names p4: -->propertyCount ;; names p5: -->error
+WsSetOutputToBuffer	names	names p0: -->writer ;; names p1: -->buffer ;; names p2: -->properties ;; names p3: -->propertyCount ;; names p4: -->error
+WsSetReaderPosition	names	names p0: -->reader ;; names p1: -->nodePosition ;; names p2: -->error
+WsSetWriterPosition	names	names p0: -->writer ;; names p1: -->nodePosition ;; names p2: -->error
+WsShutdownSessionChannel	names	names p0: -->channel ;; names p1: -->asyncContext ;; names p2: -->error
+WsSkipNode	names	names p0: -->reader ;; names p1: -->error
+WsWriteArray	names	names p0: -->writer ;; names p1: -->localName ;; names p2: -->ns ;; names p3: -->valueType ;; names p4: -->array ;; names p5: -->arraySize ;; names p6: -->itemOffset ;; names p7: -->itemCount ;; names p8: -->error
+WsWriteAttribute	names	names p0: -->writer ;; names p1: -->attributeDescription ;; names p2: -->writeOption ;; names p3: -->value ;; names p4: -->valueSize ;; names p5: -->error
+WsWriteBody	names	names p0: -->message ;; names p1: -->bodyDescription ;; names p2: -->writeOption ;; names p3: -->value ;; names p4: -->valueSize ;; names p5: -->error
+WsWriteBytes	names	names p0: -->writer ;; names p1: -->bytes ;; names p2: -->byteCount ;; names p3: -->error
+WsWriteChars	names	names p0: -->writer ;; names p1: -->chars ;; names p2: -->charCount ;; names p3: -->error
+WsWriteCharsUtf8	names	names p0: -->writer ;; names p1: -->bytes ;; names p2: -->byteCount ;; names p3: -->error
+WsWriteElement	names	names p0: -->writer ;; names p1: -->elementDescription ;; names p2: -->writeOption ;; names p3: -->value ;; names p4: -->valueSize ;; names p5: -->error
+WsWriteEndAttribute	names	names p0: -->writer ;; names p1: -->error
+WsWriteEndCData	names	names p0: -->writer ;; names p1: -->error
+WsWriteEndElement	names	names p0: -->writer ;; names p1: -->error
+WsWriteEndStartElement	names	names p0: -->writer ;; names p1: -->error
+WsWriteEnvelopeEnd	names	names p0: -->message ;; names p1: -->error
+WsWriteEnvelopeStart	names	names p0: -->message ;; names p1: -->writer ;; names p2: -->doneCallback ;; names p3: -->doneCallbackState ;; names p4: -->error
+WsWriteMessageEnd	names	names p0: -->channel ;; names p1: -->message ;; names p2: -->asyncContext ;; names p3: -->error
+WsWriteMessageStart	names	names p0: -->channel ;; names p1: -->message ;; names p2: -->asyncContext ;; names p3: -->error
+WsWriteNode	names	names p0: -->writer ;; names p1: -->node ;; names p2: -->error
+WsWriteQualifiedName	names	names p0: -->writer ;; names p1: -->prefix ;; names p2: -->localName ;; names p3: -->ns ;; names p4: -->error
+WsWriteStartAttribute	typedef	names p0: -->writer ;; names p1: -->prefix ;; names p2: -->localName ;; names p3: -->ns ;; typedef p4: WINBOOL=>int | BOOL=>int ;; names p4: -->singleQuote ;; names p5: -->error
+WsWriteStartCData	names	names p0: -->writer ;; names p1: -->error
+WsWriteStartElement	names	names p0: -->writer ;; names p1: -->prefix ;; names p2: -->localName ;; names p3: -->ns ;; names p4: -->error
+WsWriteText	names	names p0: -->writer ;; names p1: -->text ;; names p2: -->error
+WsWriteType	names	names p0: -->writer ;; names p1: -->typeMapping ;; names p2: -->type ;; names p3: -->typeDescription ;; names p4: -->writeOption ;; names p5: -->value ;; names p6: -->valueSize ;; names p7: -->error
+WsWriteValue	names	names p0: -->writer ;; names p1: -->valueType ;; names p2: -->value ;; names p3: -->valueSize ;; names p4: -->error
+WsWriteXmlBuffer	names	names p0: -->writer ;; names p1: -->xmlBuffer ;; names p2: -->error
+WsWriteXmlBufferToBytes	names	names p0: -->writer ;; names p1: -->xmlBuffer ;; names p2: -->encoding ;; names p3: -->properties ;; names p4: -->propertyCount ;; names p5: -->heap ;; names p6: -->bytes ;; names p7: -->byteCount ;; names p8: -->error
+WsWriteXmlnsAttribute	typedef	names p0: -->writer ;; names p1: -->prefix ;; names p2: -->ns ;; typedef p3: WINBOOL=>int | BOOL=>int ;; names p3: -->singleQuote ;; names p4: -->error
+WsXmlStringEquals	names	names p0: -->string1 ;; names p1: -->string2 ;; names p2: -->error
+WICConvertBitmapSource	identical	
+WICCreateBitmapFromSection	names	names p2: format->pixelFormat ;; names p3: section->hSection ;; names p6: bitmap->ppIBitmap
+WICCreateBitmapFromSectionEx	names	names p2: format->pixelFormat ;; names p3: section->hSection ;; names p6: access->desiredAccessLevel ;; names p7: bitmap->ppIBitmap
+WICMapGuidToShortName	names	names p0: -->guid ;; names p1: -->cchName ;; names p2: -->wzName ;; names p3: -->pcchActual
+WICMapSchemaToName	names	names p0: -->guidMetadataFormat ;; names p1: -->pwzSchema ;; names p2: -->cchName ;; names p3: -->wzName ;; names p4: -->pcchActual
+WICMapShortNameToGuid	names	names p0: -->wzName ;; names p1: -->pguid
+WinHttpAddRequestHeaders	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hRequest ;; names p1: -->lpszHeaders ;; names p2: -->dwHeadersLength ;; names p3: -->dwModifiers
+WinHttpCheckPlatform	typedef	typedef return: WINBOOL=>int | BOOL=>int
+WinHttpCloseHandle	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hInternet
+WinHttpConnect	names	names p0: -->hSession ;; names p1: -->pswzServerName ;; names p2: -->nServerPort ;; names p3: -->dwReserved
+WinHttpCrackUrl	tag	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->pwszUrl ;; names p1: -->dwUrlLength ;; names p2: -->dwFlags ;; tag p3: LPURL_COMPONENTS=>*(struct URL_COMPONENTS) | LPURL_COMPONENTS=>*(struct _WINHTTP_URL_COMPONENTS) ;; names p3: -->lpUrlComponents
+WinHttpCreateProxyResolver	names	names p0: -->hSession ;; names p1: -->phResolver
+WinHttpCreateUrl	tag	typedef return: WINBOOL=>int | BOOL=>int ;; tag p0: LPURL_COMPONENTS=>*(struct URL_COMPONENTS) | LPURL_COMPONENTS=>*(struct _WINHTTP_URL_COMPONENTS) ;; names p0: -->lpUrlComponents ;; names p1: -->dwFlags ;; names p2: -->pwszUrl ;; names p3: -->pdwUrlLength
+WinHttpDetectAutoProxyConfigUrl	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->dwAutoDetectFlags ;; names p1: -->ppwstrAutoConfigUrl
+WinHttpFreeProxyResult	names	names p0: -->pProxyResult
+WinHttpFreeProxyResultEx	missing	old: void (1 params)
+WinHttpFreeProxySettings	missing	old: void (1 params)
+WinHttpGetDefaultProxyConfiguration	tag	typedef return: WINBOOL=>int | BOOL=>int ;; tag p0: *(WINHTTP_PROXY_INFO=>struct WINHTTP_PROXY_INFO) | *(WINHTTP_PROXY_INFO=>struct _WINHTTP_PROXY_INFO) ;; names p0: -->pProxyInfo
+WinHttpGetIEProxyConfigForCurrentUser	tag	typedef return: WINBOOL=>int | BOOL=>int ;; tag p0: *(WINHTTP_CURRENT_USER_IE_PROXY_CONFIG=>struct WINHTTP_CURRENT_USER_IE_PROXY_CONFIG) | *(WINHTTP_CURRENT_USER_IE_PROXY_CONFIG=>struct _WINHTTP_CURRENT_USER_IE_PROXY_CONFIG) ;; names p0: -->pProxyConfig
+WinHttpGetProxyForUrl	tag	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hSession ;; names p1: -->lpcwszUrl ;; tag p2: *(WINHTTP_AUTOPROXY_OPTIONS=>struct WINHTTP_AUTOPROXY_OPTIONS) | *(WINHTTP_AUTOPROXY_OPTIONS=>struct _WINHTTP_AUTOPROXY_OPTIONS) ;; names p2: -->pAutoProxyOptions ;; tag p3: *(WINHTTP_PROXY_INFO=>struct WINHTTP_PROXY_INFO) | *(WINHTTP_PROXY_INFO=>struct _WINHTTP_PROXY_INFO) ;; names p3: -->pProxyInfo
+WinHttpGetProxyForUrlEx	tag	names p0: -->hResolver ;; names p1: -->pcwszUrl ;; tag p2: *(WINHTTP_AUTOPROXY_OPTIONS=>struct WINHTTP_AUTOPROXY_OPTIONS) | *(WINHTTP_AUTOPROXY_OPTIONS=>struct _WINHTTP_AUTOPROXY_OPTIONS) ;; names p2: -->pAutoProxyOptions ;; names p3: -->pContext
+WinHttpGetProxyForUrlEx2	missing	old: DWORD=>unsigned long (6 params)
+WinHttpGetProxyResult	names	names p0: -->hResolver ;; names p1: -->pProxyResult
+WinHttpGetProxyResultEx	missing	old: DWORD=>unsigned long (2 params)
+WinHttpGetProxySettingsVersion	missing	old: DWORD=>unsigned long (2 params)
+WinHttpIsHostInProxyBypassList	missing	old: DWORD=>unsigned long (5 params)
+WinHttpOpen	names	names p0: -->pszAgentW ;; names p1: -->dwAccessType ;; names p2: -->pszProxyW ;; names p3: -->pszProxyBypassW ;; names p4: -->dwFlags
+WinHttpOpenRequest	names	names p0: -->hConnect ;; names p1: -->pwszVerb ;; names p2: -->pwszObjectName ;; names p3: -->pwszVersion ;; names p4: -->pwszReferrer ;; names p5: -->ppwszAcceptTypes ;; names p6: -->dwFlags
+WinHttpQueryAuthParams	missing	old: WINBOOL=>int (3 params)
+WinHttpQueryAuthSchemes	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hRequest ;; names p1: -->lpdwSupportedSchemes ;; names p2: -->lpdwFirstScheme ;; names p3: -->pdwAuthTarget
+WinHttpQueryDataAvailable	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hRequest ;; names p1: -->lpdwNumberOfBytesAvailable
+WinHttpQueryHeaders	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hRequest ;; names p1: -->dwInfoLevel ;; names p2: -->pwszName ;; names p3: -->lpBuffer ;; names p4: -->lpdwBufferLength ;; names p5: -->lpdwIndex
+WinHttpQueryOption	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hInternet ;; names p1: -->dwOption ;; names p2: -->lpBuffer ;; names p3: -->lpdwBufferLength
+WinHttpReadData	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hRequest ;; names p1: -->lpBuffer ;; names p2: -->dwNumberOfBytesToRead ;; names p3: -->lpdwNumberOfBytesRead
+WinHttpReadProxySettings	missing	old: DWORD=>unsigned long (7 params)
+WinHttpReceiveResponse	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hRequest ;; names p1: -->lpReserved
+WinHttpResetAutoProxy	names	names p0: -->hSession ;; names p1: -->dwFlags
+WinHttpSendRequest	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hRequest ;; names p1: -->lpszHeaders ;; names p2: -->dwHeadersLength ;; names p3: -->lpOptional ;; names p4: -->dwOptionalLength ;; names p5: -->dwTotalLength ;; names p6: -->dwContext
+WinHttpSetCredentials	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hRequest ;; names p1: -->AuthTargets ;; names p2: -->AuthScheme ;; names p3: -->pwszUserName ;; names p4: -->pwszPassword ;; names p5: -->pAuthParams
+WinHttpSetDefaultProxyConfiguration	tag	typedef return: WINBOOL=>int | BOOL=>int ;; tag p0: *(WINHTTP_PROXY_INFO=>struct WINHTTP_PROXY_INFO) | *(WINHTTP_PROXY_INFO=>struct _WINHTTP_PROXY_INFO) ;; names p0: -->pProxyInfo
+WinHttpSetOption	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hInternet ;; names p1: -->dwOption ;; names p2: -->lpBuffer ;; names p3: -->dwBufferLength
+WinHttpSetStatusCallback	names	names p0: -->hInternet ;; names p1: -->lpfnInternetCallback ;; names p2: -->dwNotificationFlags ;; names p3: -->dwReserved
+WinHttpSetTimeouts	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hInternet ;; names p1: -->nResolveTimeout ;; names p2: -->nConnectTimeout ;; names p3: -->nSendTimeout ;; names p4: -->nReceiveTimeout
+WinHttpTimeFromSystemTime	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->pst ;; names p1: -->pwszTime
+WinHttpTimeToSystemTime	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->pwszTime ;; names p1: -->pst
+WinHttpWebSocketClose	typedef	names p0: -->hWebSocket ;; names p1: -->usStatus ;; typedef p2: *(void) | PVOID=>*(void) ;; names p2: -->pvReason ;; names p3: -->dwReasonLength
+WinHttpWebSocketCompleteUpgrade	names	names p0: -->hRequest ;; names p1: -->pContext
+WinHttpWebSocketQueryCloseStatus	typedef	names p0: -->hWebSocket ;; names p1: -->pusStatus ;; typedef p2: *(void) | PVOID=>*(void) ;; names p2: -->pvReason ;; names p3: -->dwReasonLength ;; names p4: -->pdwReasonLengthConsumed
+WinHttpWebSocketReceive	typedef	names p0: -->hWebSocket ;; typedef p1: *(void) | PVOID=>*(void) ;; names p1: -->pvBuffer ;; names p2: -->dwBufferLength ;; names p3: -->pdwBytesRead ;; names p4: -->peBufferType
+WinHttpWebSocketSend	typedef	names p0: -->hWebSocket ;; names p1: -->eBufferType ;; typedef p2: *(void) | PVOID=>*(void) ;; names p2: -->pvBuffer ;; names p3: -->dwBufferLength
+WinHttpWebSocketShutdown	typedef	names p0: -->hWebSocket ;; names p1: -->usStatus ;; typedef p2: *(void) | PVOID=>*(void) ;; names p2: -->pvReason ;; names p3: -->dwReasonLength
+WinHttpWriteData	typedef	typedef return: WINBOOL=>int | BOOL=>int ;; names p0: -->hRequest ;; names p1: -->lpBuffer ;; names p2: -->dwNumberOfBytesToWrite ;; names p3: -->lpdwNumberOfBytesWritten
+WinHttpWriteProxySettings	missing	old: DWORD=>unsigned long (3 params)
+XAudio2Create	abi	names p0: pxaudio2->ppXAudio2 ;; names p1: flags->Flags ;; abi p2: XAUDIO2_PROCESSOR=>enum XAUDIO2_WINDOWS_PROCESSOR_SPECIFIER | XAUDIO2_PROCESSOR=>UINT32=>unsigned int ;; names p2: processor->XAudio2Processor
+XAudio2CreateWithVersionInfo	missing	old: HRESULT=>LONG=>long (4 params)
+XInputEnable	typedef	typedef p0: WINBOOL=>int | BOOL=>int ;; names p0: -->enable
+XInputGetBatteryInformation	names	names p0: -->dwUserIndex ;; names p1: -->devType ;; names p2: -->pBatteryInformation
+XInputGetCapabilities	names	names p0: -->dwUserIndex ;; names p1: -->dwFlags ;; names p2: -->pCapabilities
+XInputGetCapabilitiesEx	missing	old: DWORD=>unsigned long (4 params)
+XInputGetDSoundAudioDeviceGuids	names	names p0: -->dwUserIndex ;; names p1: -->pDSoundRenderGuid ;; names p2: -->pDSoundCaptureGuid
+XInputGetKeystroke	names	names p0: -->dwUserIndex ;; names p1: -->dwReserved ;; names p2: -->pKeystroke
+XInputGetState	names	names p0: -->dwUserIndex ;; names p1: -->pState
+XInputGetStateEx	missing	old: DWORD=>unsigned long (2 params)
+XInputSetState	names	names p0: -->dwUserIndex ;; names p1: -->pVibration
+CreateXmlReader	identical	
+CreateXmlReaderInputWithEncodingCodePage	typedef	names p0: stream->pInputStream ;; names p2: encoding_codepage->nEncodingCodePage ;; typedef p3: WINBOOL=>int | BOOL=>int ;; names p3: hint->fEncodingHint ;; names p4: base_uri->pwszBaseUri ;; names p5: pInput->ppInput
+CreateXmlReaderInputWithEncodingName	typedef	names p0: stream->pInputStream ;; typedef p2: LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) | *const (WCHAR=>wchar_t=>unsigned short) ;; names p2: encoding->pwszEncodingName ;; typedef p3: WINBOOL=>int | BOOL=>int ;; names p3: hint->fEncodingHint ;; typedef p4: LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) | *const (WCHAR=>wchar_t=>unsigned short) ;; names p4: base_uri->pwszBaseUri
+CreateXmlWriter	identical	
+CreateXmlWriterOutputWithEncodingCodePage	tag	tag p0: *(IUnknown=>struct IUnknown) | *(ISequentialStream=>struct ISequentialStream) ;; names p0: stream->pStream ;; names p2: codepage->nEncodingCodePage ;; names p3: output->ppOutput
+CreateXmlWriterOutputWithEncodingName	tag	tag p0: *(IUnknown=>struct IUnknown) | *(ISequentialStream=>struct ISequentialStream) ;; names p0: stream->pStream ;; typedef p2: LPCWSTR=>*const (WCHAR=>wchar_t=>unsigned short) | *const (WCHAR=>wchar_t=>unsigned short) ;; names p2: encoding->pwszEncodingName ;; names p3: output->ppOutput
+# verdicts (strongest difference per row): abi=2, const=1, identical=20, missing=14, names=245, pointee=2, tag=11, typedef=123
+# rows with each kind of difference: abi=2, const=1, names=374, pointee=2, tag=11, typedef=131

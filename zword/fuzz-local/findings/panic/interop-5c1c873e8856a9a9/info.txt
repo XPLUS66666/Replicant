@@ -1,0 +1,8 @@
+class: panic
+target: interop
+key: src/interop/xml.rs:391:27
+input: 57712 bytes, minimised to 29 bytes
+origin: zfuzz gen --target interop --seed 2 --iter 20377 [--corpus DIR]... OUT   (derived from seed `interop:0`)
+reproduce: zfuzz repro --target interop --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/interop-5c1c873e8856a9a9/min.bin
+
+end byte index 12 is not a char boundary; it is inside '�' (bytes 10..13 of string) [frames: ] at src/interop/xml.rs:391:27

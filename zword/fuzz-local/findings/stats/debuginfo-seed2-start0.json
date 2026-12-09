@@ -1,0 +1,13 @@
+{
+  "cases": 267649,
+  "classes": {
+    "ok": 267649
+  },
+  "finished": true,
+  "seconds": 2400.883907031,
+  "seed": 2,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "debuginfo",
+  "unique": {}
+}

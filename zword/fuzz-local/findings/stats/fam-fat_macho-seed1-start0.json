@@ -1,0 +1,13 @@
+{
+  "cases": 191459,
+  "classes": {
+    "ok": 191459
+  },
+  "finished": true,
+  "seconds": 109.794474267,
+  "seed": 1,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-fat_macho",
+  "unique": {}
+}

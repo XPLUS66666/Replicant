@@ -1,0 +1,13 @@
+{
+  "cases": 465624,
+  "classes": {
+    "ok": 465624
+  },
+  "finished": true,
+  "seconds": 109.654664286,
+  "seed": 2,
+  "slow_iterations": [],
+  "start": 0,
+  "target": "fam-slb2",
+  "unique": {}
+}

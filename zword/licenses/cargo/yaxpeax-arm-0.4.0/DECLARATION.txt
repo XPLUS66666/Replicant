@@ -1,0 +1,9 @@
+yaxpeax-arm 0.4.0 declares license = "0BSD" in its published Cargo
+manifest. Its author field names iximeow. The same declaration appears in
+the upstream manifest at 5803a74b89cfc986f26b01f607bcfedd7bcbcf68.
+https://github.com/iximeow/yaxpeax-arm/blob/5803a74b89cfc986f26b01f607bcfedd7bcbcf68/Cargo.toml
+
+The release archive and that upstream tree have no standalone license file.
+The accompanying 0BSD text is the SPDX reference text for the declared
+license. Its placeholders are part of that reference.
+https://github.com/spdx/license-list-data/blob/v3.26.0/text/0BSD.txt

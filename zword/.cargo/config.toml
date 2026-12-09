@@ -1,0 +1,22 @@
+# Build settings for work inside this checkout. Cargo does not apply this
+# file to `cargo install zword` from a registry, and RUSTFLAGS or
+# CARGO_ENCODED_RUSTFLAGS in the environment replace the flags below
+# (scripts/pgo-build.sh sets its own; release binaries are checked by
+# scripts/release_hardening.py whatever flags built them).
+
+# Windows GNU (developer builds; not a release target). ASLR, high-entropy
+# ASLR and DEP are defaults of recent binutils, not of rustc, so they depend
+# on the installed MinGW. Ask for them. Control Flow Guard is not available
+# with the GNU linker.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-Wl,--dynamicbase,--nxcompat,--high-entropy-va"]
+
+# Nothing is set for the other targets on purpose:
+#   Linux    rustc links position-independent executables with full RELRO
+#            (-z relro -z now) by default; the release check requires them.
+#   macOS    the Apple linker emits PIE; hardened runtime needs code signing.
+#   MSVC     /DYNAMICBASE, /HIGHENTROPYVA and /NXCOMPAT are link.exe and
+#            lld-link defaults; the release check requires them. Control Flow
+#            Guard (-C control-flow-guard) is not enabled: no MSVC build with
+#            it has been tested yet. See SECURITY.md, "Build and release
+#            hardening".

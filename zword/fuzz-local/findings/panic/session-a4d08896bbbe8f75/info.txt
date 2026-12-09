@@ -1,0 +1,8 @@
+class: panic
+target: session
+key: src/classes/itanium.rs:103:64
+input: 9216 bytes, minimised to 7704 bytes
+origin: zfuzz gen --target session --seed 1 --iter 131959 [--corpus DIR]... OUT   (derived from seed `fixture:hier-msvc-O0.exe`)
+reproduce: zfuzz repro --target session --stack-kb 2048 --mem-mb 2048 --timeout-ms 10000 fuzz-local/findings/panic/session-a4d08896bbbe8f75/min.bin
+
+attempt to add with overflow at src/classes/itanium.rs:103:64
