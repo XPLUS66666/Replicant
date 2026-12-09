@@ -1,0 +1,373 @@
+//! Original-byte proof for a second guarded edge into an x64 PE switch.
+
+use iced_x86::{
+    Code, FlowControl, Instruction, InstructionInfoFactory, OpAccess, OpKind, Register,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::{Block, FunctionGraph};
+
+use super::{Dispatch, decode};
+
+const MAX_BRIDGE_INSTRUCTIONS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReentryGuardEvidence {
+    pub compare_address: u64,
+    pub guard_address: u64,
+    pub bridge_start: u64,
+    pub reentry_address: u64,
+}
+
+/// Prove that an additional edge into the original dispatch's first
+/// instruction has the same unsigned bound and default. The caller also
+/// replays the common dispatch without relying on path-specific registers.
+pub(crate) fn prove(
+    graph: &FunctionGraph,
+    dispatch: &Dispatch,
+    reentry_source: u64,
+    reentry_destination: u64,
+) -> Option<ReentryGuardEvidence> {
+    let default = dispatch.evidence.default_address?;
+    let primary = find_tail(graph, dispatch.evidence.guard_address)?;
+    let (primary_compare, primary_branch, selector, limit) = decode_guard(primary, default)?;
+    if primary_compare.ip() != dispatch.compare_address
+        || primary_branch.next_ip() != reentry_destination
+        || limit.checked_add(1)? as usize != dispatch.evidence.entries.len()
+        || graph
+            .blocks
+            .iter()
+            .find(|block| block.start == reentry_destination)?
+            .instructions
+            .last()?
+            .address
+            != dispatch.jump_address
+    {
+        return None;
+    }
+
+    let bridge = find_tail(graph, reentry_source)?;
+    let [steps @ .., last] = bridge.instructions.as_slice() else {
+        return None;
+    };
+    if steps.len() >= MAX_BRIDGE_INSTRUCTIONS || bridge.successors != [reentry_destination] {
+        return None;
+    }
+    let reentry = decode(last)?;
+    if !matches!(reentry.code(), Code::Jmp_rel8_64 | Code::Jmp_rel32_64)
+        || reentry.near_branch_target() != reentry_destination
+        || last.successors != [reentry_destination]
+    {
+        return None;
+    }
+
+    let (alternate, compare, branch) = graph.blocks.iter().find_map(|block| {
+        let (compare, branch, register, upper) = decode_guard(block, default)?;
+        (branch.next_ip() == bridge.start
+            && compare.ip() != primary_compare.ip()
+            && register == selector
+            && upper == limit)
+            .then_some((block, compare, branch))
+    })?;
+    let mut next = bridge.start;
+    let mut used = InstructionInfoFactory::new();
+    for record in steps {
+        let instruction = decode(record)?;
+        if instruction.ip() != next
+            || record.successors != [instruction.next_ip()]
+            || !preserves_selector(&instruction, selector, &mut used)
+        {
+            return None;
+        }
+        next = instruction.next_ip();
+    }
+    if reentry.ip() != next {
+        return None;
+    }
+
+    // Nothing may enter after the secondary CMP, apart from the proven
+    // fallthrough instructions. In particular, neither jumping to the JA
+    // nor starting inside one of the bridge's instructions is sufficient.
+    let interior = compare.ip().checked_add(1)?..reentry.next_ip();
+    if interior.contains(&graph.entry)
+        || interior.contains(&default)
+        || interior.contains(&reentry_destination)
+        || graph
+            .call_targets
+            .iter()
+            .any(|target| interior.contains(target))
+    {
+        return None;
+    }
+    for block in &graph.blocks {
+        if interior.contains(&block.start) && block.start != bridge.start {
+            return None;
+        }
+        if block.successors.iter().any(|target| {
+            interior.contains(target)
+                && (*target != bridge.start
+                    || block.instructions.last().map(|last| last.address) != Some(branch.ip()))
+        }) {
+            return None;
+        }
+        for record in &block.instructions {
+            if (record.address == compare.ip() || record.address == branch.ip())
+                && !std::ptr::eq(block, alternate)
+            {
+                return None;
+            }
+            if interior.contains(&record.address)
+                && record.address != branch.ip()
+                && !std::ptr::eq(block, bridge)
+            {
+                return None;
+            }
+            if record.successors.iter().any(|target| {
+                interior.contains(target)
+                    && (record.address < compare.ip()
+                        || record.address >= reentry.ip()
+                        || record.address.checked_add(u64::from(record.size)) != Some(*target))
+            }) {
+                return None;
+            }
+        }
+    }
+
+    Some(ReentryGuardEvidence {
+        compare_address: compare.ip(),
+        guard_address: branch.ip(),
+        bridge_start: bridge.start,
+        reentry_address: reentry.ip(),
+    })
+}
+
+fn find_tail(graph: &FunctionGraph, address: u64) -> Option<&Block> {
+    graph.blocks.iter().find(|block| {
+        block
+            .instructions
+            .last()
+            .is_some_and(|last| last.address == address)
+    })
+}
+
+fn decode_guard(block: &Block, default: u64) -> Option<(Instruction, Instruction, Register, u32)> {
+    let [.., compare_record, branch_record] = block.instructions.as_slice() else {
+        return None;
+    };
+    let compare = decode(compare_record)?;
+    let branch = decode(branch_record)?;
+    if !matches!(
+        compare.code(),
+        Code::Cmp_rm32_imm8 | Code::Cmp_rm32_imm32 | Code::Cmp_EAX_imm32
+    ) || compare.op0_kind() != OpKind::Register
+        || !matches!(branch.code(), Code::Ja_rel8_64 | Code::Ja_rel32_64)
+        || compare.next_ip() != branch.ip()
+        || compare_record.successors != [branch.ip()]
+        || branch.near_branch_target() != default
+        || branch.next_ip() == default
+        || !two_edges(&branch_record.successors, default, branch.next_ip())
+        || !two_edges(&block.successors, default, branch.next_ip())
+    {
+        return None;
+    }
+    let upper = compare.immediate(1) as u32;
+    (upper < super::MAX_ENTRIES).then_some((compare, branch, compare.op0_register(), upper))
+}
+
+fn two_edges(edges: &[u64], one: u64, other: u64) -> bool {
+    edges == [one, other] || edges == [other, one]
+}
+
+/// The bridge allows common integer register setup and has no calls,
+/// stores, or hidden control transfers. Memory source operands may read
+/// ordinary values that the common dispatch replay treats as unknown.
+fn preserves_selector(
+    instruction: &Instruction,
+    selector: Register,
+    used: &mut InstructionInfoFactory,
+) -> bool {
+    if instruction.flow_control() != FlowControl::Next
+        || instruction.op0_kind() != OpKind::Register
+        || !matches!(
+            instruction.code(),
+            Code::Mov_r8_rm8
+                | Code::Mov_rm8_r8
+                | Code::Mov_r32_rm32
+                | Code::Mov_rm32_r32
+                | Code::Mov_r64_rm64
+                | Code::Mov_rm64_r64
+                | Code::Mov_r32_imm32
+                | Code::Mov_r64_imm64
+                | Code::Mov_rm64_imm32
+                | Code::Lea_r32_m
+                | Code::Lea_r64_m
+                | Code::Xor_rm32_r32
+                | Code::Xor_r32_rm32
+                | Code::Xor_rm64_r64
+                | Code::Xor_r64_rm64
+        )
+    {
+        return false;
+    }
+    let selector = selector.full_register();
+    used.info(instruction)
+        .used_registers()
+        .iter()
+        .all(|access| {
+            access.register().full_register() != selector
+                || matches!(
+                    access.access(),
+                    OpAccess::Read | OpAccess::CondRead | OpAccess::None
+                )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::{AnalysisStatus, BoundaryConfidence, InstructionRecord, Limits};
+    use crate::jump_table::{JumpTableEntry, JumpTableEvidence};
+
+    const PRIMARY: u64 = 0x1000;
+    const DISPATCH: u64 = 0x1005;
+    const ALTERNATE: u64 = 0x1020;
+    const BRIDGE: u64 = 0x1025;
+    const REENTRY: u64 = 0x102d;
+    const DEFAULT: u64 = 0x1040;
+
+    fn record(address: u64, bytes: &[u8], successors: &[u64]) -> InstructionRecord {
+        InstructionRecord {
+            address,
+            size: bytes.len() as u32,
+            bytes: bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+            text: String::new(),
+            flow: String::new(),
+            successors: successors.to_vec(),
+            thumb_it: None,
+            jump_table: None,
+            go_call: None,
+            pe_import: None,
+            xbe_kernel_import: None,
+        }
+    }
+
+    fn block(instructions: Vec<InstructionRecord>) -> Block {
+        Block {
+            start: instructions[0].address,
+            successors: instructions.last().unwrap().successors.clone(),
+            instructions,
+        }
+    }
+
+    fn fixture() -> (FunctionGraph, Dispatch) {
+        let primary = block(vec![
+            record(PRIMARY, &[0x83, 0xf9, 0x1f], &[PRIMARY + 3]),
+            record(PRIMARY + 3, &[0x77, 0x3b], &[DEFAULT, DISPATCH]),
+        ]);
+        let shared = block(vec![record(DISPATCH, &[0xff, 0xe1], &[ALTERNATE, DEFAULT])]);
+        let alternate = block(vec![
+            record(ALTERNATE, &[0x83, 0xf9, 0x1f], &[ALTERNATE + 3]),
+            record(ALTERNATE + 3, &[0x77, 0x1b], &[DEFAULT, BRIDGE]),
+        ]);
+        let bridge = block(vec![
+            record(BRIDGE, &[0x44, 0x8b, 0xc0], &[BRIDGE + 3]), // mov r8d,eax
+            record(BRIDGE + 3, &[0x45, 0x33, 0xff], &[BRIDGE + 6]), // xor r15d,r15d
+            record(BRIDGE + 6, &[0x8b, 0xf8], &[REENTRY]),      // mov edi,eax
+            record(REENTRY, &[0xeb, 0xd6], &[DISPATCH]),        // jmp dispatch
+        ]);
+        let default = block(vec![record(DEFAULT, &[0xc3], &[])]);
+        let graph = FunctionGraph {
+            schema_version: 1,
+            stage: String::new(),
+            format: "pe".to_owned(),
+            architecture: "x86_64".to_owned(),
+            arm_mode: None,
+            entry: PRIMARY,
+            limits: Limits {
+                max_instructions: 128,
+                max_blocks: 32,
+            },
+            status: AnalysisStatus::Complete,
+            boundary_confidence: BoundaryConfidence::Verified,
+            instruction_count: 10,
+            blocks: vec![primary, shared, alternate, bridge, default],
+            exception_cleanup: None,
+            call_targets: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let dispatch = Dispatch {
+            jump_address: DISPATCH,
+            compare_address: PRIMARY,
+            protected_start: PRIMARY + 1,
+            evidence: JumpTableEvidence {
+                encoding: "x86_64_base_relative_u32".to_owned(),
+                selector: "ecx".to_owned(),
+                guard_address: PRIMARY + 3,
+                alternate_guard_address: None,
+                index_remap: None,
+                selector_proof: None,
+                default_address: Some(DEFAULT),
+                table_address: 0x2000,
+                table_file_offset: 0x400,
+                target_base: Some(0),
+                entries: (0..32)
+                    .map(|index| JumpTableEntry {
+                        index,
+                        entry_address: 0x2000 + u64::from(index) * 4,
+                        file_offset: 0x400 + u64::from(index) * 4,
+                        bytes: "40100000".to_owned(),
+                        target_address: DEFAULT,
+                    })
+                    .collect(),
+                assumptions: Vec::new(),
+                reentry_guards: Vec::new(),
+            },
+        };
+        (graph, dispatch)
+    }
+
+    #[test]
+    fn admits_an_independently_guarded_selector_preserving_bridge() {
+        let (graph, dispatch) = fixture();
+        assert_eq!(
+            prove(&graph, &dispatch, REENTRY, DISPATCH),
+            Some(ReentryGuardEvidence {
+                compare_address: ALTERNATE,
+                guard_address: ALTERNATE + 3,
+                bridge_start: BRIDGE,
+                reentry_address: REENTRY,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_a_bridge_that_writes_the_selector_or_calls_out() {
+        for (index, bytes) in [(0, "4088c1"), (2, "8bc8"), (2, "ffd0")] {
+            let (mut graph, dispatch) = fixture();
+            graph.blocks[3].instructions[index].bytes = bytes.to_owned();
+            assert_eq!(prove(&graph, &dispatch, REENTRY, DISPATCH), None, "{bytes}");
+        }
+    }
+
+    #[test]
+    fn rejects_non_equivalent_guard_or_a_hidden_ingress() {
+        for bytes in ["83f91e", "83fa1f"] {
+            let (mut graph, dispatch) = fixture();
+            graph.blocks[2].instructions[0].bytes = bytes.to_owned();
+            assert_eq!(prove(&graph, &dispatch, REENTRY, DISPATCH), None);
+        }
+        let (mut graph, dispatch) = fixture();
+        graph.blocks[2].instructions[1].bytes = "7f1b".to_owned(); // signed jg
+        assert_eq!(prove(&graph, &dispatch, REENTRY, DISPATCH), None);
+
+        for hidden in [ALTERNATE + 3, BRIDGE, BRIDGE + 1, BRIDGE + 3] {
+            let (mut graph, dispatch) = fixture();
+            graph.blocks[1].instructions[0].successors.push(hidden);
+            assert_eq!(prove(&graph, &dispatch, REENTRY, DISPATCH), None);
+
+            let (mut graph, dispatch) = fixture();
+            graph.call_targets.push(hidden);
+            assert_eq!(prove(&graph, &dispatch, REENTRY, DISPATCH), None);
+        }
+    }
+}

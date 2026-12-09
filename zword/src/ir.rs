@@ -1,0 +1,6298 @@
+//! Versioned semantic effects for the decompiler pipeline.
+//!
+//! Every expression reads the machine state immediately before its instruction.
+//! Effects from one instruction commit together. Unsupported effects are explicit;
+//! consumers must never treat an opaque instruction as a no-op.
+
+use std::sync::Arc;
+
+use iced_x86::{
+    ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::{
+    AnalysisStatus, BoundaryConfidence, FunctionGraph, GoCallEvidence, InstructionRecord,
+};
+use crate::pe_import_calls::PeImportTransfer;
+
+#[path = "r5900_ir.rs"]
+mod r5900_ir;
+
+#[path = "aarch64_intrinsic.rs"]
+pub(crate) mod aarch64_intrinsic;
+#[path = "aarch64_ir.rs"]
+mod aarch64_ir;
+#[path = "aarch64_system_ir.rs"]
+mod aarch64_system_ir;
+pub use aarch64_intrinsic::{
+    Aarch64IntrinsicOp, Aarch64Permute, Aarch64Reduction, Aarch64VectorCompare,
+};
+#[path = "arm32_ir.rs"]
+mod arm32_ir;
+mod mips_delay;
+#[path = "x86_32_ir.rs"]
+mod x86_32_ir;
+#[path = "x86_byte_order.rs"]
+mod x86_byte_order;
+#[path = "x86_core.rs"]
+mod x86_core;
+#[cfg(test)]
+#[path = "x86_eval.rs"]
+mod x86_eval;
+#[path = "x86_integer_bits.rs"]
+mod x86_integer_bits;
+#[path = "x86_simd.rs"]
+mod x86_simd;
+#[path = "x86_simd_shuffle.rs"]
+mod x86_simd_shuffle;
+
+pub(crate) const LEGACY_IR_SCHEMA_VERSION: u32 = 7;
+pub(crate) const PREVIOUS_IR_SCHEMA_VERSION: u32 = 8;
+pub(crate) const BITFIELD_IR_SCHEMA_VERSION: u32 = 9;
+pub(crate) const RETURN_IR_SCHEMA_VERSION: u32 = 10;
+pub(crate) const VECTOR_IR_SCHEMA_VERSION: u32 = 11;
+pub(crate) const WIDE_INTEGER_IR_SCHEMA_VERSION: u32 = 12;
+pub(crate) const GO_CALL_IR_SCHEMA_VERSION: u32 = 13;
+pub(crate) const PE_IMPORT_IR_SCHEMA_VERSION: u32 = 14;
+pub(crate) const AARCH64_VECTOR_IR_SCHEMA_VERSION: u32 = 15;
+pub(crate) const AARCH64_MULTI_VECTOR_IR_SCHEMA_VERSION: u32 = 16;
+pub(crate) const PACKED_INTEGER_IR_SCHEMA_VERSION: u32 = 17;
+pub(crate) const I386_IR_SCHEMA_VERSION: u32 = 18;
+pub(crate) const I386_INTEGER_IR_SCHEMA_VERSION: u32 = 19;
+pub(crate) const I386_GO_CALL_IR_SCHEMA_VERSION: u32 = 20;
+pub(crate) const I386_SEGMENT_IR_SCHEMA_VERSION: u32 = 21;
+pub(crate) const ARM32_IR_SCHEMA_VERSION: u32 = 22;
+pub(crate) const ARM32_CONTROL_IR_SCHEMA_VERSION: u32 = 23;
+pub(crate) const THUMB_IT_IR_SCHEMA_VERSION: u32 = 24;
+pub(crate) const ARM32_TRANSFERS_IR_SCHEMA_VERSION: u32 = 25;
+pub(crate) const ARM32_WIDE_IR_SCHEMA_VERSION: u32 = 26;
+pub(crate) const ARM32_PARALLEL_IR_SCHEMA_VERSION: u32 = 27;
+pub(crate) const AARCH64_SCALAR_FP_IR_SCHEMA_VERSION: u32 = 28;
+pub(crate) const AARCH64_ROUNDING_IR_SCHEMA_VERSION: u32 = 29;
+pub(crate) const AARCH64_ARITHMETIC_IR_SCHEMA_VERSION: u32 = 30;
+pub(crate) const AARCH64_PACKED_FP_IR_SCHEMA_VERSION: u32 = 31;
+/// x86-64 carry, rotate, exchange, BMI, string, system and flag instructions,
+/// atomic and repeat prefixes, and decoder-bounded opaque effects.
+pub(crate) const X86_CORE_IR_SCHEMA_VERSION: u32 = 32;
+/// The newest schema of the legacy pipeline (semantic profiles up to 35).
+pub const IR_SCHEMA_VERSION: u32 = X86_CORE_IR_SCHEMA_VERSION;
+/// Displacement-only x86-64 memory operands in every integer instruction,
+/// Windows fail-fast, and A64 pointer authentication, traps, division,
+/// conditional compares, multiply-long, register-offset stores,
+/// acquire/release and LSE atomics, exclusive stores and bit reversal.
+/// Only native semantic profiles lift with it.
+pub(crate) const NATIVE_COVERAGE_IR_SCHEMA_VERSION: u32 = 33;
+/// A64 instructions that explicitly use the FEAT_PAuth_LR second modifier.
+pub(crate) const AARCH64_PAC_LR_IR_SCHEMA_VERSION: u32 = 34;
+/// MIPS-I integer, control-flow and memory effects.
+pub(crate) const MIPS_I_IR_SCHEMA_VERSION: u32 = 35;
+/// Local MIPS-I calls with explicit O32 effects after the delay slot.
+pub(crate) const MIPS_O32_IR_SCHEMA_VERSION: u32 = 36;
+/// Successful AArch64 reads and writes of PSTATE.DIT.
+pub(crate) const AARCH64_DIT_IR_SCHEMA_VERSION: u32 = 37;
+pub(crate) const AARCH64_DIT_BIT_MASK: u64 = 1 << 24;
+/// MIPS-I multiplication and the defined domain of division in HI and LO.
+pub(crate) const MIPS_HI_LO_IR_SCHEMA_VERSION: u32 = 38;
+pub const NATIVE_IR_SCHEMA_VERSION: u32 = MIPS_HI_LO_IR_SCHEMA_VERSION;
+pub(crate) const PPU_CONDITION_IR_SCHEMA_VERSION: u32 = 39;
+pub(crate) const SPU_LOCAL_STORE_IR_SCHEMA_VERSION: u32 = 40;
+pub(crate) const R5900_CONDITIONAL_MOVE_IR_SCHEMA_VERSION: u32 = 41;
+pub(crate) const R5900_FLOAT_MEMORY_IR_SCHEMA_VERSION: u32 = 42;
+pub(crate) const R5900_QUADWORD_MEMORY_IR_SCHEMA_VERSION: u32 = 43;
+/// A64 AdvSIMD integer lane equality, pairwise addition, and unsigned lane moves.
+pub(crate) const AARCH64_VECTOR_COMPARE_ADD_IR_SCHEMA_VERSION: u32 = 44;
+/// A64 Advanced SIMD AES register transformations.
+pub(crate) const AARCH64_AES_IR_SCHEMA_VERSION: u32 = 45;
+/// VEX VMOVD and VMOVQ from the low XMM lane to a general register.
+pub(crate) const X86_VEX_EXTRACT_IR_SCHEMA_VERSION: u32 = 46;
+/// A64 system register reads and writes, PSTATE field writes, SYS and SYSL,
+/// barriers, hints, SVC, HVC and SMC (`Effect::Aarch64System`).
+pub(crate) const AARCH64_SYSTEM_IR_SCHEMA_VERSION: u32 = 47;
+/// Legacy SSE2 packed conversions between doubleword integers, single and
+/// double precision in XMM registers: CVTDQ2PD, CVTDQ2PS, CVTPS2PD, CVTPD2PS,
+/// CVTPS2DQ, CVTPD2DQ, CVTTPS2DQ and CVTTPD2DQ (PE32+ x86-64 graphs).
+pub(crate) const X86_PACKED_CONVERT_IR_SCHEMA_VERSION: u32 = 48;
+/// A64 instructions of Windows ARM64 code that schema 47 leaves opaque
+/// (`aarch64_pe_gaps_ir`), semantic row 80 and sweep profile v121. The
+/// number leaves 49 to 59 to schemas of other landings.
+pub(crate) const AARCH64_PE_GAPS_IR_SCHEMA_VERSION: u32 = 60;
+/// 32-bit x86 Windows calls (PE i386 graphs): indirect calls, and calls
+/// modeled under `__cdecl`, `__stdcall`, `__fastcall` or `__thiscall` from
+/// the evidence `crate::x86_32_abi` reads (`CallConvention::I386`).
+pub(crate) const I386_ABI_IR_SCHEMA_VERSION: u32 = 49;
+
+pub use crate::x86_32_abi::{I386Basis, I386Call, I386Kind};
+
+pub(crate) const fn supports_schema(version: u32) -> bool {
+    matches!(
+        version,
+        LEGACY_IR_SCHEMA_VERSION
+            | PREVIOUS_IR_SCHEMA_VERSION
+            | BITFIELD_IR_SCHEMA_VERSION
+            | RETURN_IR_SCHEMA_VERSION
+            | VECTOR_IR_SCHEMA_VERSION
+            | WIDE_INTEGER_IR_SCHEMA_VERSION
+            | GO_CALL_IR_SCHEMA_VERSION
+            | PE_IMPORT_IR_SCHEMA_VERSION
+            | AARCH64_VECTOR_IR_SCHEMA_VERSION
+            | AARCH64_MULTI_VECTOR_IR_SCHEMA_VERSION
+            | PACKED_INTEGER_IR_SCHEMA_VERSION
+            | I386_IR_SCHEMA_VERSION
+            | I386_INTEGER_IR_SCHEMA_VERSION
+            | I386_GO_CALL_IR_SCHEMA_VERSION
+            | I386_SEGMENT_IR_SCHEMA_VERSION
+            | ARM32_IR_SCHEMA_VERSION
+            | ARM32_CONTROL_IR_SCHEMA_VERSION
+            | THUMB_IT_IR_SCHEMA_VERSION
+            | ARM32_TRANSFERS_IR_SCHEMA_VERSION
+            | ARM32_WIDE_IR_SCHEMA_VERSION
+            | ARM32_PARALLEL_IR_SCHEMA_VERSION
+            | AARCH64_SCALAR_FP_IR_SCHEMA_VERSION
+            | AARCH64_ROUNDING_IR_SCHEMA_VERSION
+            | AARCH64_ARITHMETIC_IR_SCHEMA_VERSION
+            | AARCH64_PACKED_FP_IR_SCHEMA_VERSION
+            | IR_SCHEMA_VERSION
+            | NATIVE_COVERAGE_IR_SCHEMA_VERSION
+            | AARCH64_PAC_LR_IR_SCHEMA_VERSION
+            | MIPS_I_IR_SCHEMA_VERSION
+            | MIPS_O32_IR_SCHEMA_VERSION
+            | AARCH64_DIT_IR_SCHEMA_VERSION
+            | MIPS_HI_LO_IR_SCHEMA_VERSION
+            | PPU_CONDITION_IR_SCHEMA_VERSION
+            | SPU_LOCAL_STORE_IR_SCHEMA_VERSION
+            | R5900_CONDITIONAL_MOVE_IR_SCHEMA_VERSION
+            | R5900_FLOAT_MEMORY_IR_SCHEMA_VERSION
+            | R5900_QUADWORD_MEMORY_IR_SCHEMA_VERSION
+            | AARCH64_VECTOR_COMPARE_ADD_IR_SCHEMA_VERSION
+            | AARCH64_AES_IR_SCHEMA_VERSION
+            | X86_VEX_EXTRACT_IR_SCHEMA_VERSION
+            | AARCH64_SYSTEM_IR_SCHEMA_VERSION
+            | X86_PACKED_CONVERT_IR_SCHEMA_VERSION
+            | I386_ABI_IR_SCHEMA_VERSION
+            | AARCH64_PE_GAPS_IR_SCHEMA_VERSION
+    )
+}
+
+/// Whether schema 60 lifts an A64 instruction of this graph that
+/// `earlier_schema` leaves opaque.
+pub(crate) fn graph_has_aarch64_pe_gaps(graph: &FunctionGraph, earlier_schema: u32) -> bool {
+    crate::aarch64::is_aarch64(&graph.architecture)
+        && earlier_schema < AARCH64_PE_GAPS_IR_SCHEMA_VERSION
+        && graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|record| {
+                aarch64_system_word(record).is_some_and(aarch64_ir::is_pe_gaps_candidate)
+                    && lift_aarch64_record(graph, record, earlier_schema).status
+                        == LiftStatus::Opaque
+                    && lift_aarch64_record(graph, record, AARCH64_PE_GAPS_IR_SCHEMA_VERSION).status
+                        != LiftStatus::Opaque
+            })
+}
+
+/// Whether schema 47 lifts any instruction of this graph that the earlier
+/// schema leaves opaque: the system instructions, integer gaps and SIMD
+/// operations of schema 47, and (for an earlier schema before 45) AES and the
+/// other A64 lifts added since.
+pub(crate) fn graph_has_aarch64_system(graph: &FunctionGraph, earlier_schema: u32) -> bool {
+    crate::aarch64::is_aarch64(&graph.architecture)
+        && earlier_schema < AARCH64_SYSTEM_IR_SCHEMA_VERSION
+        && graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|record| {
+                // Only the classes schema 47 or a later A64 schema lifts can
+                // differ: system and exception words, loads and stores,
+                // data processing (register: CRC32, GMI), and Advanced SIMD,
+                // crypto and floating point. Other words are not lifted twice.
+                aarch64_system_word(record).is_some_and(|word| {
+                    let op0 = (word >> 25) & 0xf;
+                    matches!(op0, 0b1010 | 0b1011)
+                        || op0 & 0b0101 == 0b0100
+                        || op0 & 0b0111 == 0b0101
+                        || op0 & 0b0111 == 0b0111
+                }) && lift_aarch64_record(graph, record, earlier_schema).status
+                    == LiftStatus::Opaque
+                    && lift_aarch64_record(graph, record, AARCH64_SYSTEM_IR_SCHEMA_VERSION).status
+                        != LiftStatus::Opaque
+            })
+}
+
+/// One A64 record at a schema, as `lift_function_for_schema` lifts it.
+pub(crate) fn lift_aarch64_record(
+    graph: &FunctionGraph,
+    record: &InstructionRecord,
+    schema_version: u32,
+) -> InstructionIr {
+    let mut lifted = aarch64_ir::lift_record(
+        record,
+        graph.schema_version >= crate::analysis::AARCH64_REGISTER_OFFSET_SCHEMA,
+        graph.schema_version >= crate::analysis::AARCH64_LITERAL_LOAD_SCHEMA,
+        schema_version,
+    );
+    // Schema 47 lifts what earlier schemas leave opaque and changes nothing
+    // else.
+    if schema_version >= AARCH64_SYSTEM_IR_SCHEMA_VERSION
+        && lifted.status == LiftStatus::Opaque
+        && let Some(word) = aarch64_system_word(record)
+        && let Some((status, effects)) = aarch64_system_ir::lift(word, &graph.format)
+            .or_else(|| aarch64_ir::lift_gaps(word, record.address))
+    {
+        lifted.status = status;
+        lifted.effects = effects;
+    }
+    // Schema 60 likewise, after schema 47.
+    if schema_version >= AARCH64_PE_GAPS_IR_SCHEMA_VERSION
+        && lifted.status == LiftStatus::Opaque
+        && let Some(word) = aarch64_system_word(record)
+        && let Some((status, effects)) = aarch64_ir::lift_pe_gaps(word)
+    {
+        lifted.status = status;
+        lifted.effects = effects;
+    }
+    lifted
+}
+
+fn aarch64_system_word(record: &InstructionRecord) -> Option<u32> {
+    let mut bytes = [0; 4];
+    (record.size == 4
+        && record.flow != "invalid"
+        && decode_hex_into(&record.bytes, &mut bytes) == Some(4))
+    .then(|| u32::from_le_bytes(bytes))
+}
+
+pub(crate) fn graph_has_mips_hi_lo(graph: &FunctionGraph) -> bool {
+    graph.architecture == "mipsel"
+        && matches!(graph.format.as_str(), "elf" | "ps-x-exe")
+        && graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| {
+                let mut raw = [0; 4];
+                instruction.size == 4
+                    && matches!(
+                        instruction.flow.as_str(),
+                        "next" | crate::analysis::MIPS_SLOT_END
+                    )
+                    && decode_hex_into(&instruction.bytes, &mut raw) == Some(4)
+                    && crate::mips::is_hi_lo_arithmetic(u32::from_le_bytes(raw))
+            })
+}
+
+pub(crate) fn graph_has_modeled_dit(graph: &FunctionGraph) -> bool {
+    if !crate::aarch64::is_aarch64(&graph.architecture) {
+        return false;
+    }
+    let go_recovery = graph
+        .exception_cleanup
+        .iter()
+        .filter(|cleanup| cleanup.evidence.go_recovery.is_some());
+    graph
+        .blocks
+        .iter()
+        .chain(go_recovery.flat_map(|cleanup| &cleanup.blocks))
+        .flat_map(|block| &block.instructions)
+        .any(|instruction| {
+            let mut bytes = [0; 4];
+            instruction.size == 4
+                && instruction.address.is_multiple_of(4)
+                && instruction.flow != "invalid"
+                && instruction
+                    .bytes
+                    .get(6..)
+                    .is_some_and(|high| high.eq_ignore_ascii_case("d5"))
+                && decode_hex_into(&instruction.bytes, &mut bytes) == Some(4)
+                && aarch64_ir::is_dit_word(u32::from_le_bytes(bytes))
+        })
+}
+
+/// Match exact AdvSIMD register encodings in the ordinary AArch64 body.
+pub(crate) fn graph_has_aarch64_vector_compare_add(graph: &FunctionGraph) -> bool {
+    graph.architecture == "aarch64"
+        && graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| {
+                let mut bytes = [0; 4];
+                instruction.size == 4
+                    && instruction.address.is_multiple_of(4)
+                    && instruction.flow != "invalid"
+                    && matches!(
+                        instruction.bytes.as_bytes(),
+                        [_, _, _, _, _, _, b'0' | b'2' | b'4' | b'6', b'e' | b'E']
+                    )
+                    && decode_hex_into(&instruction.bytes, &mut bytes) == Some(4)
+                    && aarch64_ir::is_integer_compare_add_or_umov(u32::from_le_bytes(bytes))
+            })
+}
+
+/// Exact, ordinary-body A64 Advanced SIMD AES records.
+pub(crate) fn graph_has_aarch64_aes(graph: &FunctionGraph) -> bool {
+    graph.architecture == "aarch64"
+        && graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(aarch64_ir::is_aes_record)
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LiftStatus {
+    Exact,
+    Partial,
+    Opaque,
+}
+
+/// The canonical name of a register, shared by every slice that names it.
+///
+/// A lifted function names a register two or three times per instruction.
+/// As a `String` each of those was an allocation of its own; a name is now
+/// one shared, immutable string per thread, and copying a slice counts a
+/// reference instead of copying text. It reads, compares, hashes, prints
+/// and is stored as the `str` it holds.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RegisterName(Arc<str>);
+
+/// Names one thread keeps for sharing. An architecture has a few hundred
+/// registers; a name past the bound is still valid, only not shared.
+const MAX_SHARED_REGISTER_NAMES: usize = 4096;
+
+/// FNV-1a over the name: the table is small and its keys are short.
+#[derive(Clone, Copy)]
+struct NameHasher(u64);
+
+impl Default for NameHasher {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::hash::Hasher for NameHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type SharedNames =
+    std::collections::HashMap<Box<str>, RegisterName, std::hash::BuildHasherDefault<NameHasher>>;
+
+thread_local! {
+    static REGISTER_NAMES: std::cell::RefCell<SharedNames> =
+        std::cell::RefCell::new(SharedNames::default());
+}
+
+impl RegisterName {
+    /// The shared name equal to `name`.
+    pub fn new(name: &str) -> Self {
+        REGISTER_NAMES.with(|names| {
+            let mut names = names.borrow_mut();
+            if let Some(shared) = names.get(name) {
+                return shared.clone();
+            }
+            let made = Self(Arc::from(name));
+            if names.len() < MAX_SHARED_REGISTER_NAMES {
+                names.insert(name.into(), made.clone());
+            }
+            made
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for RegisterName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for RegisterName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for RegisterName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for RegisterName {
+    fn from(name: &str) -> Self {
+        Self::new(name)
+    }
+}
+
+impl From<String> for RegisterName {
+    fn from(name: String) -> Self {
+        Self::new(&name)
+    }
+}
+
+impl From<&String> for RegisterName {
+    fn from(name: &String) -> Self {
+        Self::new(name)
+    }
+}
+
+impl From<RegisterName> for String {
+    fn from(name: RegisterName) -> Self {
+        name.as_str().to_owned()
+    }
+}
+
+impl From<&RegisterName> for String {
+    fn from(name: &RegisterName) -> Self {
+        name.as_str().to_owned()
+    }
+}
+
+impl PartialEq<str> for RegisterName {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for RegisterName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for RegisterName {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<RegisterName> for str {
+    fn eq(&self, other: &RegisterName) -> bool {
+        self == other.as_str()
+    }
+}
+
+impl PartialEq<RegisterName> for &str {
+    fn eq(&self, other: &RegisterName) -> bool {
+        *self == other.as_str()
+    }
+}
+
+impl PartialEq<RegisterName> for String {
+    fn eq(&self, other: &RegisterName) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl std::fmt::Debug for RegisterName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), formatter)
+    }
+}
+
+impl std::fmt::Display for RegisterName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.as_str(), formatter)
+    }
+}
+
+impl Serialize for RegisterName {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for RegisterName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NameVisitor;
+
+        impl serde::de::Visitor<'_> for NameVisitor {
+            type Value = RegisterName;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a register name")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<RegisterName, E> {
+                Ok(RegisterName::new(name))
+            }
+        }
+
+        deserializer.deserialize_str(NameVisitor)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RegisterSlice {
+    /// Canonical register name, such as `rax`, `x0`, `xmm0`, or `v0`.
+    pub root: RegisterName,
+    pub low_bit: u8,
+    pub bits: u8,
+}
+
+pub(crate) fn r5900_gpr_slice(register: u8, bits: u8) -> RegisterSlice {
+    RegisterSlice {
+        root: format!("r5900_r{register}").into(),
+        low_bit: 0,
+        bits,
+    }
+}
+
+fn r5900_register_index(root: &str, prefix: &str) -> Option<u8> {
+    match *root.strip_prefix(prefix)?.as_bytes() {
+        [ones @ b'0'..=b'9'] => Some(ones - b'0'),
+        [tens @ b'1'..=b'3', ones @ b'0'..=b'9'] => Some((tens - b'0') * 10 + (ones - b'0')),
+        _ => None,
+    }
+}
+
+impl RegisterSlice {
+    pub(crate) fn root_bits(&self) -> u8 {
+        register_root_bits(&self.root)
+    }
+}
+
+pub(crate) fn register_root_bits(root: &str) -> u8 {
+    if crate::power_ir::is_bit_root(root)
+        || crate::sparc_ir::is_bit_root(root)
+        || crate::avr_ir::is_bit_root(root)
+    {
+        return 1;
+    }
+    if crate::avr_ir::is_word_root(root) {
+        return 16;
+    }
+    if root.starts_with("xmm")
+        || root.starts_with("r5900_r")
+        || aarch64_vector_index(root).is_some()
+    {
+        128
+    } else if matches!(
+        root,
+        "eax" | "ebx" | "ecx" | "edx" | "esp" | "ebp" | "esi" | "edi"
+    ) || root.starts_with("arm_r")
+        || root == "arm_ge"
+        || root.starts_with("mips_")
+        || root.starts_with("r5900_f")
+        || root.starts_with("spu_r")
+        || root == "spu_lslr"
+        || root.starts_with("ppc32_")
+        || root == crate::power_ir::XER
+        || root.starts_with("sparc32_")
+        || root == crate::sparc_ir::Y
+        || root.starts_with("xt_")
+        || root.starts_with("mips32_")
+    {
+        32
+    } else {
+        64
+    }
+}
+
+pub(crate) fn aarch64_vector_index(root: &str) -> Option<u8> {
+    match *root.as_bytes() {
+        [b'v', ones @ b'0'..=b'9'] => Some(ones - b'0'),
+        [b'v', tens @ b'1'..=b'2', ones @ b'0'..=b'9'] => Some((tens - b'0') * 10 + ones - b'0'),
+        [b'v', b'3', ones @ b'0'..=b'1'] => Some(30 + ones - b'0'),
+        _ => None,
+    }
+}
+
+/// The address of a memory operand, held out of line.
+///
+/// An address is 120 bytes of fields, and most locations, values and
+/// effects name a register and no memory at all. Held inline it set the
+/// size of every one of them: a location and a value were 128 bytes each
+/// and an effect 424, so the lifted form of a large function was mostly
+/// unused room. The fields are reached through `Deref`; an address is
+/// built from its [`EffectiveAddressParts`]. The stored form is that of
+/// the fields alone.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct EffectiveAddress(Box<EffectiveAddressParts>);
+
+impl EffectiveAddress {
+    /// The fields, by value.
+    pub fn into_parts(self) -> EffectiveAddressParts {
+        *self.0
+    }
+}
+
+impl From<EffectiveAddressParts> for EffectiveAddress {
+    fn from(parts: EffectiveAddressParts) -> Self {
+        Self(Box::new(parts))
+    }
+}
+
+impl std::ops::Deref for EffectiveAddress {
+    type Target = EffectiveAddressParts;
+
+    fn deref(&self) -> &EffectiveAddressParts {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for EffectiveAddress {
+    fn deref_mut(&mut self) -> &mut EffectiveAddressParts {
+        &mut self.0
+    }
+}
+
+impl std::fmt::Debug for EffectiveAddress {
+    /// As the fields print, under the name of the address.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let EffectiveAddressParts {
+            segment,
+            linear_bits,
+            base,
+            index,
+            index_signed,
+            scale,
+            displacement,
+            address_bits,
+            absolute,
+        } = &*self.0;
+        formatter
+            .debug_struct("EffectiveAddress")
+            .field("segment", segment)
+            .field("linear_bits", linear_bits)
+            .field("base", base)
+            .field("index", index)
+            .field("index_signed", index_signed)
+            .field("scale", scale)
+            .field("displacement", displacement)
+            .field("address_bits", address_bits)
+            .field("absolute", absolute)
+            .finish()
+    }
+}
+
+/// The fields of an [`EffectiveAddress`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename = "EffectiveAddress")]
+pub struct EffectiveAddressParts {
+    /// Explicit segment override whose base is supplied by the runtime.
+    pub segment: Option<String>,
+    /// When present, wrap the sum of the segment base and the effective
+    /// offset to this linear address width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear_bits: Option<u8>,
+    pub base: Option<RegisterSlice>,
+    pub index: Option<RegisterSlice>,
+    /// Sign-extend the index to the address width before scaling it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub index_signed: bool,
+    pub scale: u32,
+    pub displacement: i64,
+    /// Effective address arithmetic wraps to this width before segmentation.
+    pub address_bits: u8,
+    /// A fixed address before segmentation, such as a resolved RIP-relative address.
+    pub absolute: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Location {
+    Register {
+        slice: RegisterSlice,
+    },
+    Memory {
+        address: EffectiveAddress,
+        bits: u16,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Value {
+    Read {
+        location: Box<Location>,
+    },
+    /// Load consecutive lanes in target data order, starting with register lane
+    /// zero at the lowest address. The result contains `bits / lane_bits` lanes.
+    ReadMemoryLanes {
+        address: EffectiveAddress,
+        bits: u16,
+        lane_bits: u16,
+    },
+    Constant {
+        value: u64,
+        bits: u16,
+    },
+    Address {
+        address: EffectiveAddress,
+        bits: u16,
+    },
+    /// Extend the operand from its own width to `bits` using its sign bit
+    /// when `signed` is set and zeroes otherwise.
+    Extend {
+        value: Box<Value>,
+        bits: u16,
+        signed: bool,
+    },
+    /// Reverse bytes within each `lane_bits`-wide lane of a `bits`-wide value.
+    ByteSwap {
+        value: Box<Value>,
+        bits: u16,
+        lane_bits: u16,
+    },
+    /// Count zero bits before the most significant set bit. Zero yields `bits`.
+    CountLeadingZeros {
+        value: Box<Value>,
+        bits: u16,
+    },
+    /// Return bits 127:64 of the full product of two 64-bit operands.
+    /// With signed inputs, the full product uses two's-complement arithmetic.
+    MultiplyHigh {
+        left: Box<Value>,
+        right: Box<Value>,
+        signed: bool,
+    },
+    /// The MIPS-I 32-bit quotient or remainder. The modeled domain excludes
+    /// a zero divisor and signed division of INT_MIN by -1.
+    MipsDivide {
+        left: Box<Value>,
+        right: Box<Value>,
+        signed: bool,
+        remainder: bool,
+    },
+    /// Replicate the low lane bits of the source across the result.
+    RepeatLane {
+        value: Box<Value>,
+        bits: u16,
+        lane_bits: u16,
+    },
+    /// Shift each lane left independently and discard bits outside that lane.
+    PackedShiftLeft {
+        value: Box<Value>,
+        bits: u16,
+        lane_bits: u16,
+        amount: u8,
+    },
+    /// Return one unsigned carry bit per byte lane, packed into GE[3:0].
+    Arm32Add8Ge {
+        left: Box<Value>,
+        right: Box<Value>,
+    },
+    /// Select the left byte in lanes whose GE bit is one, and the right byte elsewhere.
+    Arm32Select8 {
+        left: Box<Value>,
+        right: Box<Value>,
+        ge: Box<Value>,
+    },
+    /// Unsigned bit-vector arithmetic. Zero-extend narrower inputs to `bits`
+    /// and keep the low `bits` of the result.
+    Binary {
+        op: BinaryOp,
+        left: Box<Value>,
+        right: Box<Value>,
+        bits: u16,
+    },
+    /// Apply arithmetic or comparisons to lanes, except for pairwise addition
+    /// which reduces adjacent pairs in each source. Lane zero starts at the
+    /// least significant bit.
+    PackedBinary {
+        op: PackedBinaryOp,
+        left: Box<Value>,
+        right: Box<Value>,
+        bits: u16,
+        lane_bits: u16,
+    },
+    /// One fixed-width A64 Advanced SIMD AES operation. The operands are
+    /// original full V-register slices, read before the destination is written.
+    Aarch64Aes {
+        op: Aarch64AesOp,
+        state: RegisterSlice,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round_key: Option<Box<RegisterSlice>>,
+    },
+    /// An exact A64 operation of IR schema 47 that has no first-class value
+    /// (CRC32, FEAT_CSSC, Advanced SIMD lane operations; see
+    /// `aarch64_intrinsic`). Each operand is reduced to the width the
+    /// operation names for it, and the result has `op.result_bits()` bits.
+    Aarch64Intrinsic {
+        op: Aarch64IntrinsicOp,
+        operands: Vec<Value>,
+    },
+    /// Evaluate both inputs in the pre-instruction state, then return the
+    /// chosen input. In particular, a CMOV's memory input is loaded even
+    /// when its condition is false.
+    Select {
+        condition: SelectCondition,
+        when_true: Box<Value>,
+        when_false: Box<Value>,
+        bits: u16,
+    },
+}
+
+/// AES state bytes are ordered from the least significant register byte,
+/// column by column. These are effects of successful FEAT_AES execution.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64AesOp {
+    /// XOR the old destination with the round key, then ShiftRows and SubBytes.
+    EncryptRound,
+    /// XOR the old destination with the round key, then inverse ShiftRows
+    /// and inverse SubBytes.
+    DecryptRound,
+    /// MixColumns of the sole source.
+    MixColumns,
+    /// Inverse MixColumns of the sole source.
+    InverseMixColumns,
+}
+
+impl Aarch64AesOp {
+    pub(crate) const fn keyed(self) -> bool {
+        matches!(self, Self::EncryptRound | Self::DecryptRound)
+    }
+
+    pub(crate) const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::EncryptRound => "aese",
+            Self::DecryptRound => "aesd",
+            Self::MixColumns => "aesmc",
+            Self::InverseMixColumns => "aesimc",
+        }
+    }
+
+    pub(crate) fn valid_inputs(
+        self,
+        state: &RegisterSlice,
+        round_key: Option<&RegisterSlice>,
+    ) -> bool {
+        let whole_v = |slice: &RegisterSlice| {
+            slice.low_bit == 0 && slice.bits == 128 && aarch64_vector_index(&slice.root).is_some()
+        };
+        whole_v(state) && self.keyed() == round_key.is_some() && round_key.is_none_or(whole_v)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SelectCondition {
+    /// Same decoded condition-code names as x86 conditional branches.
+    X86 { code: String },
+    /// A64 ConditionHolds encoding, excluding the unconditional codes.
+    Aarch64 { code: u8 },
+    /// Arm ConditionPassed encoding for a predicated register operation.
+    Arm32 { code: u8 },
+    /// Test the low 64 bits of a pre-instruction Emotion Engine GPR.
+    R5900 { register: u8, nonzero: bool },
+    /// Compare two integer values of the same width, `operands[0]
+    /// predicate operands[1]` (RISC-V SLT, SLTU and their immediate forms).
+    /// One box keeps a value at its size.
+    Compare {
+        predicate: MipsPredicate,
+        operands: Box<[Value; 2]>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BinaryOp {
+    Add,
+    Subtract,
+    Multiply,
+    Xor,
+    And,
+    Or,
+    /// Width-limited zero-filling left shift.
+    ShiftLeft,
+    /// Width-limited zero-filling right shift.
+    ShiftRight,
+    /// Width-limited sign-propagating right shift.
+    ShiftArithmeticRight,
+    /// Width-limited rotation by the count modulo operand width.
+    RotateRight,
+    /// Mask the count to 6 bits for a 64-bit operand and 5 bits otherwise.
+    /// Fill with zero. Counts at or above operand width produce zero.
+    X86ShiftLeft,
+    /// Same count mask as a left shift, filling with zero from the left.
+    X86ShiftRight,
+    /// Same count mask as a left shift, propagating the original sign bit.
+    X86ShiftArithmeticRight,
+    /// Width-limited rotation toward the most significant bit by the count
+    /// modulo operand width.
+    RotateLeft,
+    /// BEXTR: the right operand supplies START in bits 7:0 and LEN in bits
+    /// 15:8. Return bits START+LEN-1:START of the zero-extended left operand.
+    /// A start at or above the operand width, or a zero length, yields zero.
+    X86BitFieldExtract,
+    /// BZHI: N is bits 7:0 of the right operand. Clear bits at and above N
+    /// in the left operand. N at or above the operand width keeps every bit.
+    X86ZeroHighBits,
+    /// PDEP: scatter successive low bits of the left operand to the set bit
+    /// positions of the right operand (the mask), lowest position first.
+    BitDeposit,
+    /// PEXT: gather the left operand's bits at the set bit positions of the
+    /// right operand (the mask) into contiguous low bits, lowest first.
+    BitExtract,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PackedBinaryOp {
+    Add,
+    Subtract,
+    Multiply,
+    UnsignedSaturatingAdd,
+    UnsignedSaturatingSubtract,
+    /// For each pair of corresponding equal lanes, fill the result lane with ones.
+    CompareEqual,
+    /// Add adjacent pairs modulo their lane width. The reduced left source
+    /// supplies the low output half, and the reduced right source the high half.
+    AddPairs,
+}
+
+impl PackedBinaryOp {
+    pub(crate) const fn supports_widths(self, bits: u16, lane_bits: u16) -> bool {
+        let vector = matches!(bits, 64 | 128) && matches!(lane_bits, 8 | 16 | 32 | 64);
+        match self {
+            Self::UnsignedSaturatingAdd | Self::UnsignedSaturatingSubtract => {
+                bits == 32 && matches!(lane_bits, 8 | 16)
+            }
+            Self::Add if bits == 32 => lane_bits == 8,
+            Self::CompareEqual | Self::AddPairs => vector && lane_bits < bits,
+            _ => vector,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagRule {
+    /// Update NZCV from the operand-width sum and its carry and overflow.
+    Aarch64Add,
+    /// Update NZCV from the difference, with C set when no borrow occurs.
+    Aarch64Subtract,
+    /// Add the operands and the incoming C bit before deriving NZCV.
+    Aarch64AddCarry,
+    /// Add the first operand, the width-limited complement of the second,
+    /// and the incoming C bit. C in the new NZCV indicates no borrow.
+    Aarch64SubtractCarry,
+    /// Derive N and Z from the result and clear C and V.
+    Aarch64Logic,
+    /// 32-bit addition and its unsigned carry and signed overflow.
+    Arm32Add,
+    /// 32-bit subtraction, with C set when no borrow occurs.
+    Arm32Subtract,
+    /// Update N/Z from the bit-vector result, preserving C/V.
+    Arm32LogicKeepCv,
+    /// Update N/Z, clear C from the operand shifter, and preserve V.
+    Arm32LogicClearC,
+    /// Update N/Z, set C from the operand shifter, and preserve V.
+    Arm32LogicSetC,
+    /// x86 addition rules for CF, OF, SF, ZF, AF, and PF.
+    X86Add,
+    /// x86 subtraction rules for CF, OF, SF, ZF, AF, and PF.
+    X86Subtract,
+    /// ADC adds the two operands and the incoming CF at full precision.
+    /// CF and OF indicate unsigned and signed overflow, respectively.
+    /// AF uses the carry from bit 3. SF, ZF, and PF use the truncated result.
+    X86AddCarry,
+    /// SBB subtracts the second operand and the incoming CF from the first.
+    /// CF and AF indicate borrows at the operand width and low nibble.
+    /// OF indicates signed overflow. SF, ZF, and PF use the truncated result.
+    X86SubtractBorrow,
+    /// x86 logic rules: CF and OF clear, SF/ZF/PF derive from the result,
+    /// and AF becomes undefined.
+    X86Logic,
+    /// Addition updates OF, SF, ZF, AF, and PF. CF is preserved.
+    X86Increment,
+    /// Subtraction updates OF, SF, ZF, AF, and PF. CF is preserved.
+    X86Decrement,
+    /// Use the shift operator's masked count. At zero, preserve all flags.
+    /// Otherwise SF/ZF/PF derive from the result and AF is undefined.
+    /// CF is the last bit shifted out, undefined for SHL/SHR with count
+    /// at least the operand width. OF is undefined for counts above one.
+    /// At count one, OF is result MSB xor CF for SHL, original MSB for
+    /// SHR, and zero for SAR.
+    X86Shift,
+    /// CF and OF are set if the signed full-width product does not fit in
+    /// the signed operand width. SF, ZF, AF and PF become undefined.
+    X86SignedMultiply,
+    /// ROL or ROR of the left operand by the right (count) operand. The
+    /// count is masked to 6 bits for a 64-bit operand and 5 bits otherwise.
+    /// A masked count of zero preserves every flag. Otherwise CF is the
+    /// result's least significant bit for ROL and most significant bit for
+    /// ROR. With a masked count of one, OF is result MSB xor CF for ROL and
+    /// the xor of the result's two most significant bits for ROR; at higher
+    /// counts OF is undefined. SF, ZF, AF and PF are always preserved.
+    X86Rotate,
+    /// ANDN result `!left & right`: SF and ZF derive from the result, CF and
+    /// OF clear, AF and PF become undefined.
+    X86Andn,
+    /// BLSI of the left operand (right is zero): CF is set when the source
+    /// is nonzero. SF and ZF derive from the result, OF clears, AF and PF
+    /// become undefined.
+    X86Blsi,
+    /// BLSR of the left operand (right is zero): CF is set when the source
+    /// is zero. SF and ZF derive from the result, OF clears, AF and PF
+    /// become undefined.
+    X86Blsr,
+    /// BLSMSK of the left operand (right is zero): CF is set when the source
+    /// is zero. SF derives from the result, ZF and OF clear, AF and PF
+    /// become undefined.
+    X86Blsmsk,
+    /// BEXTR of the left operand by the right control operand: ZF derives
+    /// from the result, CF and OF clear, SF, AF and PF become undefined.
+    X86Bextr,
+    /// BZHI of the left operand by the right index operand: CF is set when
+    /// index bits 7:0 exceed the operand width minus one. SF and ZF derive
+    /// from the result, OF clears, AF and PF become undefined.
+    X86Bzhi,
+    /// SAHF: the 8-bit left operand is AH (right is zero). SF, ZF, AF, PF
+    /// and CF load from its bits 7, 6, 4, 2 and 0. OF is preserved.
+    X86StoreAh,
+}
+
+impl FlagRule {
+    pub(crate) fn is_arm32(self) -> bool {
+        matches!(
+            self,
+            Self::Arm32Add
+                | Self::Arm32Subtract
+                | Self::Arm32LogicKeepCv
+                | Self::Arm32LogicClearC
+                | Self::Arm32LogicSetC
+        )
+    }
+
+    pub(crate) fn reads_previous(self) -> bool {
+        matches!(
+            self,
+            Self::X86Increment
+                | Self::X86Decrement
+                | Self::X86Shift
+                | Self::X86AddCarry
+                | Self::X86SubtractBorrow
+                | Self::X86Rotate
+                | Self::X86StoreAh
+                | Self::Aarch64AddCarry
+                | Self::Aarch64SubtractCarry
+                | Self::Arm32LogicKeepCv
+                | Self::Arm32LogicClearC
+                | Self::Arm32LogicSetC
+        )
+    }
+
+    /// Rules that first appear in the x86-64 core schema.
+    pub(crate) fn is_x86_core(self) -> bool {
+        matches!(
+            self,
+            Self::X86Rotate
+                | Self::X86Andn
+                | Self::X86Blsi
+                | Self::X86Blsr
+                | Self::X86Blsmsk
+                | Self::X86Bextr
+                | Self::X86Bzhi
+                | Self::X86StoreAh
+        )
+    }
+
+    pub(crate) fn uses_nzcv(self) -> bool {
+        matches!(
+            self,
+            Self::Aarch64Add
+                | Self::Aarch64Subtract
+                | Self::Aarch64AddCarry
+                | Self::Aarch64SubtractCarry
+                | Self::Aarch64Logic
+                | Self::Arm32Add
+                | Self::Arm32Subtract
+                | Self::Arm32LogicKeepCv
+                | Self::Arm32LogicClearC
+                | Self::Arm32LogicSetC
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ControlTarget {
+    Direct { address: u64 },
+    Indirect { value: Value },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Aarch64Condition {
+    /// A64 ConditionHolds encoding, excluding the two unconditional encodings.
+    Nzcv {
+        code: u8,
+    },
+    Zero {
+        value: Value,
+        negate: bool,
+    },
+    Bit {
+        value: Value,
+        bit: u8,
+        set: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Arm32Condition {
+    /// Arm ConditionPassed encoding, excluding the unconditional codes.
+    Nzcv { code: u8 },
+    /// Compare a 32-bit register with zero without changing flags.
+    Zero { value: Value, negate: bool },
+}
+
+/// Integer comparison in a MIPS-I conditional delay transfer, a RISC-V
+/// compare-and-branch, or a compare select. `Lt`, `Ge`, `Le` and `Gt` are
+/// signed; `Ltu` and `Geu` (RISC-V only) unsigned.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MipsPredicate {
+    Eq,
+    Ne,
+    Lt,
+    Ge,
+    Le,
+    Gt,
+    Ltu,
+    Geu,
+}
+
+impl MipsPredicate {
+    pub(crate) fn spelling(self) -> &'static str {
+        match self {
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Ge => ">=",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ltu => "<u",
+            Self::Geu => ">=u",
+        }
+    }
+}
+
+/// Default convention inferred from the caller's loaded format and ISA.
+/// The summary applies only if the target follows that convention and returns.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CallConvention {
+    SysvAmd64,
+    MicrosoftX64,
+    Aapcs64,
+    MipsO32,
+    /// The RISC-V LP64D convention of the RISC-V ELF psABI.
+    RiscvLp64,
+    /// The 64-bit ELFv2 PowerPC ABI (OpenPOWER, little-endian Linux).
+    Ppc64ElfV2,
+    /// The 64-bit ELFv1 PowerPC ABI (big-endian Linux): ELFv2's registers
+    /// with a 48-byte linkage area.
+    Ppc64ElfV1,
+    /// The System V 32-bit PowerPC ABI.
+    Ppc32Sysv,
+    /// The SPARC V8 (32-bit) System V ABI, integer subset.
+    Sparc32,
+    /// The SPARC V9 (64-bit) System V ABI, integer subset.
+    Sparc64,
+    /// The avr-gcc ABI (8-bit AVR): arguments in register pairs from
+    /// r25:r24 down to r9:r8.
+    AvrGcc,
+    /// Xtensa call0 ABI: arguments and result in a2..a7, a12-a15 saved.
+    XtensaCall0,
+    /// Xtensa windowed ABI as a function sees itself: arguments in a2..a7.
+    XtensaWindowed,
+    /// Xtensa windowed calls as the caller sees them: `call4`, `call8`,
+    /// `call12` rotate the window by 4, 8 or 12 registers, so the
+    /// callee's a2..a7 are the caller's a(N+2).., the result comes back in
+    /// a(N+2), and the caller's a0..a(N-1) survive.
+    XtensaCall4,
+    XtensaCall8,
+    XtensaCall12,
+    /// MIPS O32 (MIPS32/MIPS64 code, `mips32_*` roots), little-endian.
+    Mips32O32,
+    /// MIPS O32, big-endian memory.
+    Mips32O32Be,
+    /// MIPS N32 (64-bit registers, 32-bit pointers), little-endian.
+    MipsN32,
+    /// MIPS N32, big-endian memory.
+    MipsN32Be,
+    /// MIPS N64, little-endian.
+    MipsN64,
+    /// MIPS N64, big-endian memory.
+    MipsN64Be,
+    GoInternalAmd64,
+    GoInternalArm64,
+    GoStackI386,
+    GoUnresolved,
+    /// A Go prologue's call to `runtime.morestack` or
+    /// `runtime.morestack_noctxt` on amd64 (see [`Self::GoMorestackArm64`]).
+    GoMorestackAmd64,
+    /// A Go prologue's call to `runtime.morestack` or
+    /// `runtime.morestack_noctxt` on arm64. The runtime grows the stack and
+    /// resumes after the call through `gogo`, which restores only the stack
+    /// pointer (moved to the copied stack, whose frames it adjusts), the
+    /// frame pointer, the link register (from the prologue's copy in R3),
+    /// the closure context register and the goroutine register; every
+    /// other register is undefined, which is why the prologue spills its
+    /// argument registers before the call and reloads them after it.
+    GoMorestackArm64,
+    /// A call to `runtime.gcWriteBarrierN` (Go 1.21 and later) on amd64.
+    /// The runtime's write barrier does not follow the Go ABI: it returns a
+    /// pointer to its buffer space in R11, clobbers the flags and the
+    /// vector registers, and preserves every other general register.
+    GoWriteBarrierAmd64,
+    /// A call to `runtime.gcWriteBarrierN` on arm64: it returns a pointer to
+    /// its buffer space in R25, clobbers R27, the link register, the flags
+    /// and the vector registers, and preserves every other general register.
+    GoWriteBarrierArm64,
+    /// A 32-bit x86 Windows call (PE i386, IR schema 49) with the evidence
+    /// that fixed its convention (see `crate::x86_32_abi`).
+    I386(I386Call),
+}
+
+impl CallConvention {
+    fn for_image(format: &str, architecture: &str) -> Option<Self> {
+        match (format, architecture) {
+            ("elf" | "macho", "x86_64") => Some(Self::SysvAmd64),
+            ("pe", "x86_64") => Some(Self::MicrosoftX64),
+            // raw_firmware: Apple boot images (iBoot, SEP) use the AArch64 procedure call standard.
+            ("elf" | "pe" | "macho" | "raw_firmware", isa) if crate::aarch64::is_aarch64(isa) => {
+                Some(Self::Aapcs64)
+            }
+            ("elf", crate::riscv::RV64_ARCHITECTURE) => Some(Self::RiscvLp64),
+            ("elf", architecture) => crate::power::Variant::for_architecture(architecture)
+                .map(crate::power_ir::convention)
+                .or_else(|| {
+                    crate::sparc::Variant::for_architecture(architecture)
+                        .map(crate::sparc_ir::convention)
+                })
+                .or_else(|| (architecture == crate::avr::ARCHITECTURE).then_some(Self::AvrGcc))
+                .or_else(|| {
+                    crate::xtensa::is_xtensa(architecture)
+                        .then(|| crate::xtensa_ir::convention(architecture))
+                })
+                .or_else(|| {
+                    crate::mips64::Variant::for_architecture(architecture)
+                        .map(crate::mips64_ir::convention)
+                }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::SysvAmd64 => "sysv_amd64",
+            Self::MicrosoftX64 => "microsoft_x64",
+            Self::Aapcs64 => "aapcs64",
+            Self::MipsO32 => "mips_o32",
+            Self::RiscvLp64 => "riscv_lp64",
+            Self::Ppc64ElfV2 => "ppc64_elfv2",
+            Self::Ppc64ElfV1 => "ppc64_elfv1",
+            Self::Ppc32Sysv => "ppc32_sysv",
+            Self::Sparc32 => "sparc32",
+            Self::Sparc64 => "sparc64",
+            Self::AvrGcc => "avr_gcc",
+            Self::XtensaCall0 => "xtensa_call0",
+            Self::XtensaWindowed => "xtensa_windowed",
+            Self::XtensaCall4 => "xtensa_call4",
+            Self::XtensaCall8 => "xtensa_call8",
+            Self::XtensaCall12 => "xtensa_call12",
+            Self::Mips32O32 => "mips32_o32",
+            Self::Mips32O32Be => "mips32_o32_be",
+            Self::MipsN32 => "mips_n32",
+            Self::MipsN32Be => "mips_n32_be",
+            Self::MipsN64 => "mips_n64",
+            Self::MipsN64Be => "mips_n64_be",
+            Self::GoInternalAmd64 => "go_internal_amd64",
+            Self::GoInternalArm64 => "go_internal_arm64",
+            Self::GoStackI386 => "go_stack_i386",
+            Self::GoUnresolved => "go_unresolved",
+            Self::GoMorestackAmd64 => "go_morestack_amd64",
+            Self::GoMorestackArm64 => "go_morestack_arm64",
+            Self::GoWriteBarrierAmd64 => "go_write_barrier_amd64",
+            Self::GoWriteBarrierArm64 => "go_write_barrier_arm64",
+            Self::I386(call) => call.kind.name(),
+        }
+    }
+
+    // Candidate GPR inputs, including the stack pointer and ABI-specific
+    // extra inputs such as SysV AL and AAPCS64's indirect result address.
+    pub(crate) fn input_registers(self) -> &'static [&'static str] {
+        match self {
+            Self::SysvAmd64 => &["rsp", "rdi", "rsi", "rdx", "rcx", "r8", "r9", "rax", "r10"],
+            Self::MicrosoftX64 => &["rsp", "rcx", "rdx", "r8", "r9"],
+            // SPARC: %sp and %o0-%o5 (the callee's ins after its `save`).
+            Self::Sparc32 => &[
+                "sparc32_sp",
+                "sparc32_o0",
+                "sparc32_o1",
+                "sparc32_o2",
+                "sparc32_o3",
+                "sparc32_o4",
+                "sparc32_o5",
+            ],
+            Self::Sparc64 => &[
+                "sparc_sp", "sparc_o0", "sparc_o1", "sparc_o2", "sparc_o3", "sparc_o4", "sparc_o5",
+            ],
+            Self::XtensaCall0 | Self::XtensaWindowed => &[
+                "xt_a1", "xt_a2", "xt_a3", "xt_a4", "xt_a5", "xt_a6", "xt_a7",
+            ],
+            Self::XtensaCall4 => &[
+                "xt_a1", "xt_a6", "xt_a7", "xt_a8", "xt_a9", "xt_a10", "xt_a11",
+            ],
+            Self::XtensaCall8 => &[
+                "xt_a1", "xt_a10", "xt_a11", "xt_a12", "xt_a13", "xt_a14", "xt_a15",
+            ],
+            Self::XtensaCall12 => &["xt_a1", "xt_a14", "xt_a15"],
+            // AVR: SP, then the argument pairs r25:r24 .. r9:r8.
+            Self::AvrGcc => &[
+                "avr_sp", "avr_w24", "avr_w22", "avr_w20", "avr_w18", "avr_w16", "avr_w14",
+                "avr_w12", "avr_w10", "avr_w8",
+            ],
+            Self::MipsO32 => &["mips_r29", "mips_r4", "mips_r5", "mips_r6", "mips_r7"],
+            Self::RiscvLp64 => &["sp", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"],
+            // r12 holds the callee's address at an ELFv2 global entry.
+            Self::Ppc64ElfV2 => &[
+                "ppc_r1", "ppc_r3", "ppc_r4", "ppc_r5", "ppc_r6", "ppc_r7", "ppc_r8", "ppc_r9",
+                "ppc_r10", "ppc_r12",
+            ],
+            Self::Ppc64ElfV1 => &[
+                "ppc_r1", "ppc_r3", "ppc_r4", "ppc_r5", "ppc_r6", "ppc_r7", "ppc_r8", "ppc_r9",
+                "ppc_r10",
+            ],
+            Self::Ppc32Sysv => &[
+                "ppc32_r1",
+                "ppc32_r3",
+                "ppc32_r4",
+                "ppc32_r5",
+                "ppc32_r6",
+                "ppc32_r7",
+                "ppc32_r8",
+                "ppc32_r9",
+                "ppc32_r10",
+            ],
+            Self::Aapcs64 => &["sp", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8"],
+            // `$t9` holds the callee's own address at a PIC entry.
+            Self::Mips32O32 | Self::Mips32O32Be => &[
+                "mips32_r29",
+                "mips32_r4",
+                "mips32_r5",
+                "mips32_r6",
+                "mips32_r7",
+                "mips32_r25",
+            ],
+            Self::MipsN32 | Self::MipsN32Be | Self::MipsN64 | Self::MipsN64Be => &[
+                "mips64_r29",
+                "mips64_r4",
+                "mips64_r5",
+                "mips64_r6",
+                "mips64_r7",
+                "mips64_r8",
+                "mips64_r9",
+                "mips64_r10",
+                "mips64_r11",
+                "mips64_r25",
+            ],
+            Self::GoInternalAmd64 => &[
+                "rsp", "rax", "rbx", "rcx", "rdi", "rsi", "r8", "r9", "r10", "r11", "rdx", "xmm0",
+                "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
+                "xmm11", "xmm12", "xmm13", "xmm14",
+            ],
+            Self::GoInternalArm64 => &[
+                "sp", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+                "x12", "x13", "x14", "x15", "x26",
+            ],
+            Self::GoStackI386 => &["esp", "edx"],
+            Self::GoUnresolved => &[],
+            // The runtime reads the goroutine and, on arm64, the prologue's
+            // link register copy and the closure context.
+            Self::GoMorestackAmd64 => &["rsp", "rdx", "r14"],
+            Self::GoMorestackArm64 => &["sp", "x3", "x26", "x28"],
+            // The barrier reads the goroutine register.
+            Self::GoWriteBarrierAmd64 => &["rsp", "r14"],
+            Self::GoWriteBarrierArm64 => &["sp", "x28"],
+            Self::I386(call) => call.kind.input_registers(),
+        }
+    }
+
+    pub(crate) fn preserves_register(self, root: &str) -> bool {
+        match self {
+            // The MXCSR control fields (the pseudo-register `mxcsr`) are
+            // callee-saved in the System V psABI (§3.2.1) and nonvolatile in
+            // the Microsoft x64 convention; its status flags
+            // (`mxcsr_status`) are neither.
+            Self::SysvAmd64 => {
+                matches!(
+                    root,
+                    "rsp" | "rbx" | "rbp" | "r12" | "r13" | "r14" | "r15" | "mxcsr"
+                )
+            }
+            Self::MicrosoftX64 => matches!(
+                root,
+                "rsp"
+                    | "mxcsr"
+                    | "rbx"
+                    | "rbp"
+                    | "rdi"
+                    | "rsi"
+                    | "r12"
+                    | "r13"
+                    | "r14"
+                    | "r15"
+                    | "xmm6"
+                    | "xmm7"
+                    | "xmm8"
+                    | "xmm9"
+                    | "xmm10"
+                    | "xmm11"
+                    | "xmm12"
+                    | "xmm13"
+                    | "xmm14"
+                    | "xmm15"
+            ),
+            // FPCR's control fields (rounding, flush-to-zero, default NaN,
+            // trap enables) are preserved across a call by AAPCS64 §6.1.2
+            // unless a routine is documented to change them (fesetround);
+            // FPSR's cumulative exception flags are not.
+            Self::Aapcs64 => matches!(
+                root,
+                "sp" | "fpcr"
+                    | "x19"
+                    | "x20"
+                    | "x21"
+                    | "x22"
+                    | "x23"
+                    | "x24"
+                    | "x25"
+                    | "x26"
+                    | "x27"
+                    | "x28"
+                    | "x29"
+            ),
+            // RISC-V ELF psABI: sp, s0-s11 and fs0-fs11 are callee-saved;
+            // gp and tp are not allocatable, so no callee changes them.
+            Self::RiscvLp64 => matches!(
+                root,
+                "sp" | "gp"
+                    | "tp"
+                    | "s0"
+                    | "s1"
+                    | "s2"
+                    | "s3"
+                    | "s4"
+                    | "s5"
+                    | "s6"
+                    | "s7"
+                    | "s8"
+                    | "s9"
+                    | "s10"
+                    | "s11"
+                    | "fs0"
+                    | "fs1"
+                    | "fs2"
+                    | "fs3"
+                    | "fs4"
+                    | "fs5"
+                    | "fs6"
+                    | "fs7"
+                    | "fs8"
+                    | "fs9"
+                    | "fs10"
+                    | "fs11"
+            ),
+            // 64-bit PowerPC ELF ABIs: r1, r2 (TOC), r13 (thread pointer),
+            // r14-r31 and f14-f31 are nonvolatile.
+            Self::Ppc64ElfV2 | Self::Ppc64ElfV1 => {
+                root.strip_prefix("ppc_r").is_some_and(|number| {
+                    number
+                        .parse::<u8>()
+                        .is_ok_and(|n| matches!(n, 1 | 2 | 13 | 14..=31))
+                }) || root.strip_prefix("ppc_f").is_some_and(|number| {
+                    number.parse::<u8>().is_ok_and(|n| (14..=31).contains(&n))
+                })
+            }
+            // System V PowerPC: r1, r2 (thread pointer), r13 (small data),
+            // r14-r31 and f14-f31 are nonvolatile.
+            Self::Ppc32Sysv => {
+                root.strip_prefix("ppc32_r").is_some_and(|number| {
+                    number
+                        .parse::<u8>()
+                        .is_ok_and(|n| matches!(n, 1 | 2 | 13 | 14..=31))
+                }) || root.strip_prefix("ppc_f").is_some_and(|number| {
+                    number.parse::<u8>().is_ok_and(|n| (14..=31).contains(&n))
+                })
+            }
+            // SPARC: the window keeps the ins and locals; %sp and the
+            // application and system globals are not changed by a callee.
+            Self::Sparc32 => crate::sparc_ir::preserves(&crate::sparc_ir::NAMES32, root),
+            Self::Sparc64 => crate::sparc_ir::preserves(&crate::sparc_ir::NAMES64, root),
+            Self::XtensaCall0 => {
+                matches!(root, "xt_a1" | "xt_a12" | "xt_a13" | "xt_a14" | "xt_a15")
+            }
+            Self::XtensaWindowed => root == "xt_a1",
+            Self::XtensaCall4 | Self::XtensaCall8 | Self::XtensaCall12 => {
+                let window: u8 = match self {
+                    Self::XtensaCall4 => 4,
+                    Self::XtensaCall8 => 8,
+                    _ => 12,
+                };
+                root.strip_prefix("xt_a")
+                    .and_then(|number| number.parse::<u8>().ok())
+                    .is_some_and(|n| n < window)
+            }
+            // avr-gcc: r2-r17 and r28-r29 (Y) are call-saved; SP too.
+            Self::AvrGcc => matches!(
+                root,
+                "avr_sp"
+                    | "avr_w2"
+                    | "avr_w4"
+                    | "avr_w6"
+                    | "avr_w8"
+                    | "avr_w10"
+                    | "avr_w12"
+                    | "avr_w14"
+                    | "avr_w16"
+                    | "avr_w28"
+            ),
+            // MIPS O32: $s0-$s7, $gp, $sp, $fp and the even FPRs $f20-$f30.
+            Self::Mips32O32 | Self::Mips32O32Be => {
+                root.strip_prefix("mips32_r").is_some_and(|number| {
+                    number
+                        .parse::<u8>()
+                        .is_ok_and(|n| matches!(n, 16..=23 | 28 | 29 | 30))
+                }) || root.strip_prefix("mips32_f").is_some_and(|number| {
+                    number.parse::<u8>().is_ok_and(|n| (20..=31).contains(&n))
+                })
+            }
+            // MIPS N32: as N64, with the even FPRs $f20-$f30.
+            Self::MipsN32 | Self::MipsN32Be => {
+                root.strip_prefix("mips64_r").is_some_and(|number| {
+                    number
+                        .parse::<u8>()
+                        .is_ok_and(|n| matches!(n, 16..=23 | 28 | 29 | 30))
+                }) || root.strip_prefix("mips64_f").is_some_and(|number| {
+                    number
+                        .parse::<u8>()
+                        .is_ok_and(|n| (20..=30).contains(&n) && n % 2 == 0)
+                })
+            }
+            // MIPS N64: $s0-$s7, $gp, $sp, $fp and $f24-$f31.
+            Self::MipsN64 | Self::MipsN64Be => {
+                root.strip_prefix("mips64_r").is_some_and(|number| {
+                    number
+                        .parse::<u8>()
+                        .is_ok_and(|n| matches!(n, 16..=23 | 28 | 29 | 30))
+                }) || root.strip_prefix("mips64_f").is_some_and(|number| {
+                    number.parse::<u8>().is_ok_and(|n| (24..=31).contains(&n))
+                })
+            }
+            Self::MipsO32 => matches!(
+                root,
+                "mips_r16"
+                    | "mips_r17"
+                    | "mips_r18"
+                    | "mips_r19"
+                    | "mips_r20"
+                    | "mips_r21"
+                    | "mips_r22"
+                    | "mips_r23"
+                    | "mips_r29"
+                    | "mips_r30"
+            ),
+            // Go code never writes MXCSR; the runtime keeps the default.
+            Self::GoInternalAmd64 => matches!(root, "rsp" | "rbp" | "r14" | "mxcsr"),
+            // Go code never writes FPCR; the runtime keeps the default.
+            Self::GoInternalArm64 => matches!(root, "sp" | "fpcr" | "x18" | "x28" | "x29"),
+            Self::GoStackI386 => root == "esp",
+            Self::GoUnresolved => false,
+            // `gogo` restores SP, BP, the closure context (DX) and g (R14).
+            // The floating-point control state is the thread's, which Go
+            // code never writes (also below).
+            Self::GoMorestackAmd64 => matches!(root, "rsp" | "rbp" | "rdx" | "r14" | "mxcsr"),
+            // `gogo` restores SP, FP (R29), LR (R30, set from the R3 copy
+            // the prologue made of it), the closure context (R26) and g
+            // (R28). R18 is the platform register no Go code writes.
+            Self::GoMorestackArm64 => {
+                matches!(root, "sp" | "fpcr" | "x18" | "x26" | "x28" | "x29" | "x30")
+            }
+            Self::GoWriteBarrierAmd64 => matches!(
+                root,
+                "rsp"
+                    | "rbp"
+                    | "rax"
+                    | "rbx"
+                    | "rcx"
+                    | "rdx"
+                    | "rsi"
+                    | "rdi"
+                    | "r8"
+                    | "r9"
+                    | "r10"
+                    | "r12"
+                    | "r13"
+                    | "r14"
+                    | "r15"
+            ),
+            Self::GoWriteBarrierArm64 => {
+                root == "sp"
+                    || root.strip_prefix('x').is_some_and(|number| {
+                        number
+                            .parse::<u8>()
+                            .is_ok_and(|number| number <= 29 && number != 25 && number != 27)
+                    })
+            }
+            // Every 32-bit Windows convention: EBX, ESI, EDI, EBP and ESP
+            // are callee-saved ("Argument passing and naming conventions",
+            // Microsoft Learn). ESP is preserved up to the bytes a callee
+            // pops, which the call instruction writes explicitly.
+            Self::I386(_) => matches!(root, "esp" | "ebx" | "esi" | "edi" | "ebp"),
+        }
+    }
+
+    /// Whether a callee under this convention leaves the FS or GS base as
+    /// it found it. Both x86-64 conventions reserve them for the system:
+    /// the System V ABI keeps the thread pointer in FS, and Windows x64
+    /// keeps the thread environment block in GS; ordinary code does not
+    /// reload either. This is part of the assumed convention, like the
+    /// callee-saved registers.
+    pub(crate) fn preserves_segment_base(self, segment: &str) -> bool {
+        // 32-bit Windows keeps the thread environment block in FS.
+        matches!(self, Self::SysvAmd64 | Self::MicrosoftX64) && matches!(segment, "fs" | "gs")
+            || matches!(self, Self::I386(_)) && segment == "fs"
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum X86BitUpdate {
+    Set,
+    Reset,
+    Complement,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum X86BitCountOp {
+    ForwardScan,
+    ReverseScan,
+    Population,
+    LeadingZeros,
+    TrailingZeros,
+}
+
+/// An x86 SSE scalar floating-point operation ([`Effect::X86Float`]), as
+/// the Intel SDM defines its legacy-encoded instruction.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum X86FloatOp {
+    /// ADDSS/ADDSD.
+    Add,
+    /// SUBSS/SUBSD.
+    Subtract,
+    /// MULSS/MULSD.
+    Multiply,
+    /// DIVSS/DIVSD.
+    Divide,
+    /// MINSS/MINSD: the source when either operand is a NaN or both are
+    /// zeros, otherwise the smaller.
+    Minimum,
+    /// MAXSS/MAXSD, with MINSS's operand rule.
+    Maximum,
+    /// SQRTSS/SQRTSD of the source.
+    SquareRoot,
+    /// COMISS/COMISD: ZF, PF and CF from the comparison (all three set when
+    /// unordered), OF, SF and AF cleared; invalid for any NaN.
+    CompareOrdered,
+    /// UCOMISS/UCOMISD: as COMISS, invalid only for a signaling NaN.
+    CompareUnordered,
+    /// CVTSI2SS/CVTSI2SD of a signed integer of `integer_bits`.
+    FromSigned,
+    /// CVTSS2SI/CVTSD2SI: rounded by MXCSR.RC; the integer indefinite value
+    /// (the sign bit alone) when the result does not fit or the input is NaN.
+    ToSigned,
+    /// CVTTSS2SI/CVTTSD2SI: as `ToSigned`, truncated toward zero.
+    ToSignedTruncate,
+    /// CVTSS2SD: the single-precision source widened to `bits` = 64.
+    Widen,
+    /// CVTSD2SS: the double-precision source rounded to `bits` = 32.
+    Narrow,
+    /// CVTDQ2PD (`bits` = 64) and CVTDQ2PS (`bits` = 32), IR schema 48:
+    /// every signed doubleword lane of the source converted to a lane of
+    /// `bits`. CVTDQ2PD reads the low two doublewords and is exact;
+    /// CVTDQ2PS reads four and rounds by MXCSR.RC.
+    PackedFromSigned,
+    /// CVTPS2PD, IR schema 48: the low two single-precision lanes of the
+    /// source widened to two lanes of `bits` = 64. A signaling NaN becomes
+    /// quiet.
+    PackedWiden,
+    /// CVTPD2PS, IR schema 48: the two double-precision lanes of the
+    /// source rounded by MXCSR.RC to two lanes of `bits` = 32 in the low
+    /// half of the register; the high half is zero.
+    PackedNarrow,
+    /// CVTPS2DQ (`bits` = 32) and CVTPD2DQ (`bits` = 64), IR schema 48:
+    /// every lane of `bits` of the source converted to a signed
+    /// doubleword, rounded by MXCSR.RC; the integer indefinite value
+    /// (0x80000000) when the result does not fit or the lane is a NaN.
+    /// CVTPD2DQ writes two doublewords and zeroes the high half.
+    PackedToSigned,
+    /// CVTTPS2DQ and CVTTPD2DQ, IR schema 48: as `PackedToSigned`,
+    /// truncated toward zero.
+    PackedToSignedTruncate,
+}
+
+impl X86FloatOp {
+    pub(crate) fn is_comparison(self) -> bool {
+        matches!(self, Self::CompareOrdered | Self::CompareUnordered)
+    }
+
+    pub(crate) fn to_integer(self) -> bool {
+        matches!(self, Self::ToSigned | Self::ToSignedTruncate)
+    }
+
+    /// A packed conversion (IR schema 48): it writes all 128 bits of its
+    /// XMM register and does not read the register's earlier value.
+    pub(crate) fn is_packed(self) -> bool {
+        matches!(
+            self,
+            Self::PackedFromSigned
+                | Self::PackedWiden
+                | Self::PackedNarrow
+                | Self::PackedToSigned
+                | Self::PackedToSignedTruncate
+        )
+    }
+
+    /// Whether a packed conversion converts from or to doubleword
+    /// integers, so that `integer_bits` is 32.
+    pub(crate) fn is_packed_integer(self) -> bool {
+        matches!(
+            self,
+            Self::PackedFromSigned | Self::PackedToSigned | Self::PackedToSignedTruncate
+        )
+    }
+
+    /// The width of the floating-point or integer value `source` holds.
+    pub(crate) fn source_bits(self, bits: u16, integer_bits: Option<u16>) -> Option<u16> {
+        match self {
+            Self::FromSigned => integer_bits,
+            Self::Widen => Some(32),
+            Self::Narrow => Some(64),
+            // Two doublewords become two doubles; four become four singles.
+            Self::PackedFromSigned => Some(if bits == 64 { 64 } else { 128 }),
+            Self::PackedWiden => Some(64),
+            Self::PackedNarrow | Self::PackedToSigned | Self::PackedToSignedTruncate => Some(128),
+            _ => Some(bits),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum X86Flag {
+    Carry,
+    Direction,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum X86StringOp {
+    /// Copy an element from [RSI] to [RDI].
+    Move,
+    /// Store the low element of RAX to [RDI].
+    Store,
+    /// Load an element from [RSI] into the low element of RAX.
+    Load,
+    /// Compare the element at [RSI] with the element at [RDI].
+    Compare,
+    /// Compare the low element of RAX with the element at [RDI].
+    Scan,
+}
+
+impl X86StringOp {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Move => "movs",
+            Self::Store => "stos",
+            Self::Load => "lods",
+            Self::Compare => "cmps",
+            Self::Scan => "scas",
+        }
+    }
+
+    pub(crate) fn reads_source_index(self) -> bool {
+        matches!(self, Self::Move | Self::Load | Self::Compare)
+    }
+
+    pub(crate) fn reads_destination_index(self) -> bool {
+        !matches!(self, Self::Load)
+    }
+
+    pub(crate) fn reads_accumulator(self) -> bool {
+        matches!(self, Self::Store | Self::Scan)
+    }
+
+    pub(crate) fn writes_memory(self) -> bool {
+        matches!(self, Self::Move | Self::Store)
+    }
+
+    pub(crate) fn compares(self) -> bool {
+        matches!(self, Self::Compare | Self::Scan)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum X86Repeat {
+    /// Exactly one iteration. RCX is neither read nor written.
+    None,
+    /// REP: iterate while RCX is nonzero, decrementing it each iteration.
+    Count,
+    /// REPE: as `Count`, and also stop after an iteration that clears ZF.
+    WhileEqual,
+    /// REPNE: as `Count`, and also stop after an iteration that sets ZF.
+    WhileNotEqual,
+}
+
+impl X86Repeat {
+    pub(crate) fn valid_for(self, op: X86StringOp) -> bool {
+        match self {
+            Self::None => true,
+            Self::Count => !op.compares(),
+            Self::WhileEqual | Self::WhileNotEqual => op.compares(),
+        }
+    }
+
+    pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Count => "rep_",
+            Self::WhileEqual => "repe_",
+            Self::WhileNotEqual => "repne_",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum X86SystemOp {
+    /// SYSCALL. The processor loads RCX with the next instruction address
+    /// and R11 with RFLAGS and enters the operating system. The state at
+    /// the continuation is defined by the operating system, so a bounded
+    /// opaque effect in the same instruction lists what may change. That
+    /// list is inferred from the Linux, BSD and Windows x86-64 conventions,
+    /// includes the FS and GS bases, and assumes the thread continues on
+    /// the same stack; it is not derived from the image.
+    Syscall,
+    /// INT3 raises a breakpoint trap (#BP) without changing registers or
+    /// memory. Execution continues only if a handler resumes it.
+    Breakpoint,
+    /// UD2 raises an invalid-opcode exception (#UD). There is no
+    /// architectural fallthrough.
+    UndefinedOpcode,
+    /// CPUID reads EAX and ECX and replaces EAX, EBX, ECX and EDX, clearing
+    /// the upper half of each root, with processor identification data. It
+    /// changes no flags or memory.
+    Cpuid,
+    /// RDTSC loads the time-stamp counter into EDX:EAX, clearing the upper
+    /// half of both roots. It changes no flags or memory.
+    Rdtsc,
+    /// HLT stops instruction execution until an interrupt. It is privileged
+    /// and raises #GP outside ring 0.
+    Halt,
+    /// `INT 29h` in a PE image, from IR schema 33: the Windows `__fastfail`
+    /// service, which terminates the process with the code in ECX. There
+    /// is no fallthrough. This is the documented Windows convention for
+    /// vector 0x29 (from Windows 8), not a property of the processor.
+    FastFail,
+    /// `SYSCALL` or `INT 2Eh` in a PE image, from IR schema 33: a call into
+    /// the Windows kernel under the Windows x64 system service convention
+    /// (ntdll's `Nt*` stubs: `mov r10, rcx; mov eax, <number>; syscall`).
+    /// It reads the service number in EAX, the arguments in R10, RDX, R8,
+    /// R9 and on the stack, and memory. The kernel's NTSTATUS result is
+    /// left in RAX. RCX, RDX, R8 to R11, XMM0 to XMM5, the arithmetic
+    /// flags and memory receive values the kernel defines (the registers
+    /// the Microsoft x64 convention does not preserve); everything else is
+    /// preserved and execution continues at the next instruction. The
+    /// convention is Windows', not a property of the processor, and is an
+    /// assumption about the kernel the image runs on.
+    WindowsSystemCall,
+    /// `SYSCALL` in an ELF image, from IR schema 33: a Linux x86-64 system
+    /// call (System V ABI AMD64, A.2.1). It reads the number in RAX, the
+    /// arguments in RDI, RSI, RDX, R10, R8 and R9, and memory. The result
+    /// is left in RAX; RCX and R11 are overwritten (the return address and
+    /// RFLAGS), memory may change, and the FS and GS bases may change
+    /// (`arch_prctl`). The arithmetic flags are treated as kernel-defined:
+    /// Linux restores them, but an ELF image does not name its kernel, and
+    /// the BSD and Solaris kernels report failure in CF, so no value is
+    /// assumed for them. Every other register is preserved and execution
+    /// continues at the next instruction. This is the Linux kernel's
+    /// documented convention, an assumption about the kernel (on FreeBSD
+    /// RDX may also hold a second result).
+    LinuxSystemCall,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64RoundingMode {
+    NearestEven,
+    NearestAway,
+    PositiveInfinity,
+    NegativeInfinity,
+    TowardZero,
+    Fpcr,
+}
+
+impl Aarch64RoundingMode {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::NearestEven => "nearest_even",
+            Self::NearestAway => "nearest_away",
+            Self::PositiveInfinity => "positive_infinity",
+            Self::NegativeInfinity => "negative_infinity",
+            Self::TowardZero => "toward_zero",
+            Self::Fpcr => "fpcr",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64FloatFixedOp {
+    FromSigned,
+    FromUnsigned,
+    ToSigned { round: Aarch64RoundingMode },
+    ToUnsigned { round: Aarch64RoundingMode },
+}
+
+impl Aarch64FloatFixedOp {
+    pub(crate) fn to_integer_rounding(self) -> Option<Aarch64RoundingMode> {
+        match self {
+            Self::FromSigned | Self::FromUnsigned => None,
+            Self::ToSigned { round } | Self::ToUnsigned { round } => Some(round),
+        }
+    }
+
+    pub(crate) fn is_signed(self) -> bool {
+        matches!(self, Self::FromSigned | Self::ToSigned { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64FloatOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    FusedMultiplyAdd,
+    FusedMultiplySubtract,
+    NegatedFusedMultiplyAdd,
+    NegatedFusedMultiplySubtract,
+    Abs,
+    Negate,
+    SquareRoot,
+    Compare,
+    CompareSignaling,
+    Convert,
+    Maximum,
+    Minimum,
+    MaximumNumber,
+    MinimumNumber,
+    /// Round in the source floating-point format. Only FRINTX requests an
+    /// inexact exception for rounding a nonintegral value after input handling.
+    RoundToIntegral {
+        round: Aarch64RoundingMode,
+        exact: bool,
+    },
+}
+
+impl Aarch64FloatOp {
+    pub(crate) fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Add => "fadd",
+            Self::Subtract => "fsub",
+            Self::Multiply => "fmul",
+            Self::Divide => "fdiv",
+            Self::FusedMultiplyAdd => "fmadd",
+            Self::FusedMultiplySubtract => "fmsub",
+            Self::NegatedFusedMultiplyAdd => "fnmadd",
+            Self::NegatedFusedMultiplySubtract => "fnmsub",
+            Self::Abs => "fabs",
+            Self::Negate => "fneg",
+            Self::SquareRoot => "fsqrt",
+            Self::Compare => "fcmp",
+            Self::CompareSignaling => "fcmpe",
+            Self::Convert => "fcvt",
+            Self::Maximum => "fmax",
+            Self::Minimum => "fmin",
+            Self::MaximumNumber => "fmaxnm",
+            Self::MinimumNumber => "fminnm",
+            Self::RoundToIntegral { round, exact } => match round {
+                Aarch64RoundingMode::NearestEven => "frintn",
+                Aarch64RoundingMode::NearestAway => "frinta",
+                Aarch64RoundingMode::PositiveInfinity => "frintp",
+                Aarch64RoundingMode::NegativeInfinity => "frintm",
+                Aarch64RoundingMode::TowardZero => "frintz",
+                Aarch64RoundingMode::Fpcr if exact => "frintx",
+                Aarch64RoundingMode::Fpcr => "frinti",
+            },
+        }
+    }
+
+    pub(crate) fn operand_count(self) -> usize {
+        match self {
+            Self::Abs
+            | Self::Negate
+            | Self::SquareRoot
+            | Self::Convert
+            | Self::RoundToIntegral { .. } => 1,
+            Self::FusedMultiplyAdd
+            | Self::FusedMultiplySubtract
+            | Self::NegatedFusedMultiplyAdd
+            | Self::NegatedFusedMultiplySubtract => 3,
+            _ => 2,
+        }
+    }
+
+    pub(crate) fn is_comparison(self) -> bool {
+        matches!(self, Self::Compare | Self::CompareSignaling)
+    }
+
+    pub(crate) fn updates_fpsr(self) -> bool {
+        !matches!(self, Self::Abs | Self::Negate)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64VectorFloatOp {
+    Add,
+    Multiply,
+    FusedMultiplyAdd,
+    Negate,
+    NarrowConvert { upper: bool },
+    ConvertToSignedNearestEven,
+}
+
+impl Aarch64VectorFloatOp {
+    pub(crate) fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Add => "fadd",
+            Self::Multiply => "fmul",
+            Self::FusedMultiplyAdd => "fmla",
+            Self::Negate => "fneg",
+            Self::NarrowConvert { upper: false } => "fcvtn",
+            Self::NarrowConvert { upper: true } => "fcvtn2",
+            Self::ConvertToSignedNearestEven => "fcvtns",
+        }
+    }
+
+    pub(crate) fn operand_count(self) -> usize {
+        match self {
+            Self::Add | Self::Multiply => 2,
+            Self::FusedMultiplyAdd => 3,
+            _ => 1,
+        }
+    }
+
+    pub(crate) fn updates_fpsr(self) -> bool {
+        self != Self::Negate
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64BtiTarget {
+    None,
+    Call,
+    Jump,
+    CallOrJump,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Effect {
+    Write {
+        destination: Location,
+        value: Value,
+        /// The write clears the high half of the 64-bit register root.
+        zero_extend_upper: bool,
+    },
+    /// Transfer two consecutive elements into one resulting memory state.
+    /// The second address is the first plus `element_bits / 8`, wrapped to
+    /// the effective address width.
+    /// Both values and the address use the pre-instruction state. This does
+    /// not imply inter-thread atomicity or model faults between the accesses.
+    StorePair {
+        address: EffectiveAddress,
+        element_bits: u16,
+        first: Value,
+        second: Box<Value>,
+    },
+    /// Store one to four consecutive vectors, each in ascending lane order.
+    /// Each lane uses the target data order. Values and the base address come
+    /// from the pre-instruction state. This effect models a successful store.
+    StoreMemoryLanes {
+        address: EffectiveAddress,
+        register_bits: u16,
+        lane_bits: u16,
+        values: Vec<Value>,
+    },
+    /// A successful aligned 16-byte transfer in the SPU local-store address
+    /// space. Address and source lanes use the state before the instruction.
+    /// Lane zero is stored at the lowest address, and each lane is big-endian.
+    /// The address expression includes the active local-store limit mask.
+    SpuLocalStoreQuadword {
+        address: Arc<Value>,
+        lanes: Arc<[RegisterSlice; 4]>,
+        store: bool,
+    },
+    /// A successful little-endian transfer of all 128 register bits. The
+    /// address expression masks the low four bits after 32-bit addition.
+    /// Register zero reads as zero, and a load to it discards the result.
+    R5900Quadword {
+        address: Box<Value>,
+        register: u8,
+        store: bool,
+    },
+    /// Store consecutive little-endian 32-bit words from pre-instruction
+    /// values, adding four to the 32-bit address after each word. Models a
+    /// successful store sequence without implying inter-thread atomicity.
+    StoreWords32 {
+        address: EffectiveAddress,
+        values: Vec<Value>,
+    },
+    /// Evaluate a memory load whose result is architecturally discarded.
+    DiscardLoad {
+        address: EffectiveAddress,
+        bits: u16,
+    },
+    /// Divide AX (8-bit divisor) or DX:AX, EDX:EAX, or RDX:RAX by the
+    /// pre-instruction divisor. Write quotient to AL and remainder to AH
+    /// for 8-bit division, or to the low and high halves respectively.
+    /// Signed division truncates toward zero, with a nonzero remainder
+    /// having the sign of the dividend.
+    /// A 32-bit result clears the upper half of each destination root.
+    /// Zero divisor or quotient overflow raises #DE before any writes.
+    /// On success CF, OF, SF, ZF, AF, and PF become undefined.
+    X86Divide {
+        divisor: Value,
+        bits: u16,
+        signed: bool,
+    },
+    /// Select a bit with the index reduced modulo the operand width. CF
+    /// receives the original bit and ZF is preserved. OF/SF/AF/PF are undefined.
+    /// Memory targets use an immediate index within the selected operand.
+    X86BitTest {
+        target: Location,
+        index: Value,
+        update: Option<X86BitUpdate>,
+        bits: u16,
+    },
+    /// BSF/BSR set ZF if and only if the source is zero and leave all other
+    /// arithmetic flags undefined. The destination is undefined for zero.
+    /// POPCNT sets ZF for a zero source and clears the other arithmetic flags.
+    /// LZCNT/TZCNT set CF when the source is zero and ZF when the count is zero.
+    /// Their remaining arithmetic flags are undefined.
+    X86BitCount {
+        op: X86BitCountOp,
+        destination: RegisterSlice,
+        source: Value,
+    },
+    /// Multiply the pre-instruction AL, AX, EAX, or RAX by the source.
+    /// Write both halves to AX, DX:AX, EDX:EAX, or RDX:RAX. CF and OF
+    /// indicate that the full product does not fit in the operand width,
+    /// interpreted as signed for IMUL. SF/ZF/AF/PF are undefined.
+    X86WideMultiply {
+        multiplier: Value,
+        bits: u16,
+        signed: bool,
+    },
+    /// An x86 SSE scalar floating-point operation on the successful path
+    /// (IR schema 33). `bits` is the width of the floating-point value the
+    /// operation produces, or for a comparison or a conversion to an
+    /// integer the one it reads; `integer_bits` the integer width of a
+    /// conversion from or to an integer.
+    ///
+    /// `register` is an XMM register root (128 bits) except for a
+    /// conversion to an integer, where it is the general register slice
+    /// written (32 or 64 bits; a 32-bit write clears bits 63:32). For a
+    /// comparison it is the left operand, read and not written. Otherwise
+    /// the result replaces its low `bits` and its other bits are kept; a
+    /// two-operand operation reads its low `bits` as the left operand.
+    /// `source` is the right (or only) operand: the low lane of an XMM
+    /// register, a general register for `FromSigned`, or a memory read.
+    ///
+    /// A packed conversion (IR schema 48, [`X86FloatOp::is_packed`])
+    /// replaces all 128 bits of `register` and does not read its earlier
+    /// value; `bits` is its floating-point lane width, `integer_bits` is 32
+    /// for a conversion from or to doublewords, and `source` is the 64 or
+    /// 128 bits [`X86FloatOp::source_bits`] gives.
+    ///
+    /// Every form reads the MXCSR control fields (rounding, DAZ, FTZ,
+    /// masks), the pseudo-register `mxcsr`, and adds the exceptions it
+    /// raises to the MXCSR flags, the pseudo-register `mxcsr_status`. A
+    /// comparison writes the arithmetic flags. An unmasked exception
+    /// (a fault) is outside the successful path modeled here.
+    X86Float {
+        op: X86FloatOp,
+        bits: u16,
+        integer_bits: Option<u16>,
+        register: RegisterSlice,
+        source: Value,
+    },
+    /// Canonical ENDBR64 CET marker, with no ordinary register, memory,
+    /// or arithmetic flag effects.
+    X86Endbranch,
+    /// A64 scalar f32 or f64 operation on the successful execution path.
+    /// Operands follow encoding order Rn, Rm, Ra. For a conversion, `bits`
+    /// describes the result and the operand's slice describes the input.
+    /// Read FPCR and, for operations that set cumulative exception flags,
+    /// read and update FPSR. A comparison writes PSTATE.NZCV. Other
+    /// operations write a full SIMD register, inheriting high bits from
+    /// `merge_from` only when Arm's IsMerging(FPCR) holds.
+    Aarch64Float {
+        op: Aarch64FloatOp,
+        bits: u16,
+        operands: Vec<Value>,
+        destination: Option<RegisterSlice>,
+        merge_from: Option<RegisterSlice>,
+    },
+    /// Apply a floating-point operation to each lane. FMLA operands are
+    /// the incoming destination, Rn, and Rm. Narrowing reads two f64 lanes
+    /// and writes f32 lanes. The upper form preserves the prior low 64 bits.
+    /// Other 64-bit results clear the upper half. FNEG only reads FPCR.
+    /// All other forms also read and accumulate exceptions in FPSR.
+    Aarch64VectorFloat {
+        op: Aarch64VectorFloatOp,
+        bits: u16,
+        lane_bits: u16,
+        operands: Vec<RegisterSlice>,
+        destination: RegisterSlice,
+    },
+    /// Convert between a scalar floating-point value and a signed or
+    /// unsigned fixed-point integer. The integer's low `fractional_bits`
+    /// are fractional digits, with zero for the unscaled forms.
+    /// FloatToFixed saturates to the integer range and converts NaN to zero.
+    /// Both directions consume FPCR and accumulate exceptions in FPSR.
+    /// A W destination clears the high half of its register root. An absent
+    /// integer destination discards the result while still updating FPSR.
+    /// A floating-point destination merges its upper bits only when
+    /// Arm's IsMerging(FPCR) holds.
+    Aarch64FloatFixed {
+        op: Aarch64FloatFixedOp,
+        source: Box<Value>,
+        destination: Option<RegisterSlice>,
+        merge_from: Option<RegisterSlice>,
+        floating_bits: u16,
+        integer_bits: u16,
+        fractional_bits: u8,
+    },
+    /// A branch target identification marker. Its guarded-page check is
+    /// outside the successful register and memory state modeled by the IR.
+    Aarch64Bti {
+        target: Aarch64BtiTarget,
+    },
+    Flags {
+        op: BinaryOp,
+        rule: FlagRule,
+        left: Value,
+        right: Value,
+        bits: u16,
+    },
+    /// Compute ARM32 NZCV when the incoming NZCV satisfies the condition.
+    /// Otherwise keep the incoming flags. Operands are pure register values.
+    Arm32GuardedFlags {
+        condition: u8,
+        op: BinaryOp,
+        rule: FlagRule,
+        left: Value,
+        right: Value,
+        bits: u16,
+    },
+    Branch {
+        target: ControlTarget,
+        /// x86 condition code; `None` means unconditional.
+        condition: Option<String>,
+    },
+    Aarch64Branch {
+        target: u64,
+        condition: Aarch64Condition,
+    },
+    Arm32Branch {
+        target: u64,
+        condition: Arm32Condition,
+    },
+    /// The preceding word selects the transfer committed after this slot's effects.
+    MipsDelaySlot {
+        transfer_address: u64,
+    },
+    MipsBranch {
+        target: u64,
+        predicate: MipsPredicate,
+        left: Value,
+        right: Box<Value>,
+    },
+    MipsReturn {
+        target: Value,
+    },
+    /// A RISC-V B-type compare-and-branch: transfer to `target` when
+    /// `left predicate right` holds on the two register values.
+    RiscvBranch {
+        target: u64,
+        predicate: MipsPredicate,
+        left: Value,
+        right: Box<Value>,
+    },
+    Call {
+        target: ControlTarget,
+    },
+    /// ABI-scoped state at the continuation of a normal returning call.
+    AbiCall {
+        target: ControlTarget,
+        convention: CallConvention,
+        /// Architectural link value at callee entry. The link register's
+        /// value after a return is still unknown.
+        /// For O32 this effect follows the architectural writes in the
+        /// tagged delay slot of the preceding transfer.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        link_address: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        go_evidence: Option<Box<GoCallEvidence>>,
+    },
+    Return {
+        stack_pop_bytes: u16,
+    },
+    RegisterReturn {
+        target: Value,
+    },
+    /// Return via an Armv7 interworking pointer. Bit 0 selects Thumb (1)
+    /// or Arm (0). Thumb clears bit 0 in the resumed PC. An Arm target must
+    /// be word-aligned. This represents architecturally valid returns.
+    Arm32Return {
+        target: Value,
+    },
+    Nop,
+    Opaque {
+        reason: String,
+    },
+    /// The LOCK prefix was observed on this instruction. The other effects
+    /// of the instruction describe its successful execution. Their memory
+    /// read-modify-write is atomic with respect to other processors, which
+    /// the single-thread state model does not otherwise represent.
+    X86Lock,
+    /// CLC, STC, CMC, CLD or STD: update one flag and preserve the others.
+    X86FlagUpdate {
+        flag: X86Flag,
+        update: X86BitUpdate,
+    },
+    /// LAHF: AH receives SF:ZF:0:AF:0:PF:1:CF. Other RAX bits and all
+    /// flags are preserved.
+    X86LoadAh,
+    /// RCL (`left`) or RCR: rotate the destination through CF. The count
+    /// is masked to 6 bits for a 64-bit operand and 5 bits otherwise, then
+    /// reduced modulo 9 or 17 for 8- and 16-bit operands. The value and CF
+    /// form one bits+1 wide ring with CF above the most significant bit.
+    /// A masked count of zero preserves the flags. With a masked count of
+    /// one, OF is result MSB xor new CF for RCL and original MSB xor
+    /// original CF for RCR; at other nonzero masked counts OF is undefined.
+    /// SF, ZF, AF and PF are preserved. A 32-bit register destination
+    /// clears the upper half of its root.
+    X86RotateCarry {
+        destination: Location,
+        count: Value,
+        left: bool,
+        bits: u16,
+    },
+    /// SHLD (`left`) or SHRD: shift the destination, filling vacated bits
+    /// from the source. The count is taken modulo 64 for 64-bit operands
+    /// and modulo 32 otherwise. A zero count preserves the flags. A count
+    /// above the operand width (16-bit operands only) leaves the
+    /// destination and CF, OF, SF, ZF, AF and PF undefined. Otherwise CF is
+    /// the last bit shifted out, SF, ZF and PF derive from the result, AF
+    /// is undefined, and OF is set by a sign change at count one and
+    /// undefined at higher counts. A 32-bit register destination clears
+    /// the upper half of its root.
+    X86DoubleShift {
+        destination: Location,
+        source: Value,
+        count: Box<Value>,
+        left: bool,
+        bits: u16,
+    },
+    /// CMPXCHG: compare the accumulator (AL, AX, EAX or RAX) with the
+    /// destination and set CF, OF, SF, ZF, AF and PF as CMP does. When they
+    /// are equal the destination receives the source and the accumulator
+    /// is unchanged. Otherwise the accumulator receives the destination,
+    /// with a 32-bit load clearing the upper half of RAX, and a memory
+    /// destination is rewritten with its old value. All inputs come from
+    /// the pre-instruction state.
+    X86CompareExchange {
+        destination: Location,
+        source: Value,
+        bits: u16,
+    },
+    /// JRCXZ, JECXZ, LOOP, LOOPE or LOOPNE. Without `decrement` the branch
+    /// is taken when the pre-instruction counter is zero. With `decrement`
+    /// it is taken when the counter minus one is nonzero and, if
+    /// `zero_flag` is present, ZF equals it. The decrement itself is a
+    /// separate write in the same instruction. No flags change.
+    X86CountBranch {
+        target: u64,
+        counter: RegisterSlice,
+        decrement: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zero_flag: Option<bool>,
+    },
+    /// A string instruction with 64-bit addressing, run to completion.
+    /// Each iteration transfers or compares one element and then moves
+    /// every index register it uses by the element size, upward when DF is
+    /// clear and downward when DF is set. Repeat forms run zero iterations
+    /// when RCX is zero. Compare and scan set CF, OF, SF, ZF, AF and PF as
+    /// CMP of the first operand listed in `X86StringOp` with the second,
+    /// from the last iteration; zero iterations preserve the flags. A
+    /// 32-bit load clears the upper half of RAX. Faults and interruption
+    /// between iterations are outside this successful-execution model.
+    X86String {
+        op: X86StringOp,
+        element_bits: u16,
+        repeat: X86Repeat,
+    },
+    X86System {
+        op: X86SystemOp,
+    },
+    /// An instruction without modeled semantics whose possible writes are
+    /// bounded by the decoder's operand and implicit-register information.
+    /// Only the listed register roots and segment bases, the arithmetic
+    /// flags (CF, OF, SF, ZF, AF, PF) when `flags` is set, DF when
+    /// `direction_flag` is set, and memory when `memory` is set may differ
+    /// afterwards. Everything else tracked by the IR is preserved. Untracked
+    /// state such as x87, MXCSR and mask registers may also change.
+    BoundedOpaque {
+        reason: String,
+        registers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        segment_bases: Vec<String>,
+        flags: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direction_flag: bool,
+        memory: bool,
+    },
+    /// A64 pointer authentication (FEAT_PAuth), from IR schema 33. `Sign`
+    /// inserts a pointer authentication code computed from the pointer,
+    /// the modifier and the key into the pointer's upper bits. On
+    /// successful execution `Authenticate` yields the pointer with the code
+    /// removed and `Strip` removes it without a check. The key and the
+    /// virtual address size are system state outside this IR, so every
+    /// result is a value the IR does not determine; a failed check faults
+    /// or yields an invalid pointer, which is outside this successful
+    /// execution model. Without a destination the effect is the check of
+    /// an authenticated branch or return, whose transfer is a separate
+    /// effect of the same instruction and continues to the authenticated
+    /// pointer.
+    Aarch64PointerAuth {
+        op: Aarch64PacOp,
+        key: Aarch64PacKey,
+        pointer: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        modifier: Option<Box<Value>>,
+        /// Explicit second modifier of FEAT_PAuth_LR instructions (schema 34).
+        /// Zero is a value and does not stand for a missing modifier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        modifier2: Option<Box<Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<RegisterSlice>,
+    },
+    /// BRK, UDF or HLT, from IR schema 33: a synchronous exception with no
+    /// architectural fallthrough. `immediate` is the instruction's comment
+    /// field, recorded for the handler.
+    Aarch64Trap {
+        trap: Aarch64TrapKind,
+        immediate: u16,
+    },
+    /// UDIV or SDIV, from IR schema 33: the quotient rounded toward zero.
+    /// A zero divisor yields zero, and the signed quotient of the most
+    /// negative value by minus one is the most negative value. No flags
+    /// change. A 32-bit destination clears the upper half of its root.
+    Aarch64Divide {
+        destination: RegisterSlice,
+        dividend: Value,
+        divisor: Box<Value>,
+        bits: u16,
+        signed: bool,
+    },
+    /// CCMP (`op` subtract) or CCMN (`op` add), from IR schema 33: when the
+    /// pre-instruction NZCV satisfies `code`, NZCV receives the flags of
+    /// the comparison as SUBS or ADDS sets them; otherwise NZCV receives
+    /// `fallback` (bit 3 N, bit 2 Z, bit 1 C, bit 0 V).
+    Aarch64ConditionalCompare {
+        code: u8,
+        op: BinaryOp,
+        left: Value,
+        right: Value,
+        bits: u16,
+        fallback: u8,
+    },
+    /// CAS, CASA, CASL or CASAL, from IR schema 33: compare the memory
+    /// element with the pre-instruction `compare` register; when they are
+    /// equal, store `value`. The `compare` register receives the old
+    /// element in either case, zero-extended for 32-bit, 16-bit and 8-bit
+    /// forms. A failed comparison may still write the old value back.
+    /// Acquire and release ordering is not represented. No flags change.
+    Aarch64CompareAndSwap {
+        compare: RegisterSlice,
+        value: Value,
+        address: EffectiveAddress,
+        bits: u16,
+    },
+    /// STXR, STLXR, STXRB/H or STLXRB/H, from IR schema 33. The store
+    /// happens only while the exclusive monitor still holds the address
+    /// marked by a preceding exclusive load; `status` receives 0 when it
+    /// happened and 1 otherwise. The monitor is outside this IR, so whether
+    /// the store happened and the status are not determined, and the
+    /// architecture permits the store to fail at any time. Release
+    /// ordering is not represented.
+    Aarch64StoreExclusive {
+        status: RegisterSlice,
+        value: Value,
+        address: EffectiveAddress,
+        bits: u16,
+    },
+    /// RBIT, from IR schema 33: the source with its bit order reversed.
+    /// A 32-bit destination clears the upper half of its root.
+    Aarch64ReverseBits {
+        destination: RegisterSlice,
+        source: Value,
+        bits: u16,
+    },
+    /// An A64 system instruction, from IR schema 47 (see `Aarch64SystemOp`).
+    /// `name` is the lower-case architectural name of the register, field,
+    /// operation, barrier or hint, or the generic name of its encoding.
+    /// Every form is a side effect the pseudocode keeps, and an ordering
+    /// point that no memory access moves across. Exact for successful
+    /// execution; a trap at an exception level that may not use the
+    /// instruction is outside this IR.
+    Aarch64System {
+        op: Aarch64SystemOp,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        immediate: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<RegisterSlice>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64SystemOp {
+    /// MRS: `destination` (an X register, or none for XZR) receives the
+    /// register's value, an input of the function that the IR does not
+    /// otherwise know.
+    ReadRegister,
+    /// MSR (register): the register receives `source`.
+    WriteRegister,
+    /// MSR (immediate): the PSTATE field `name` receives `immediate`
+    /// (DAIFSet and DAIFClr set and clear the DAIF bits it names).
+    WritePstate,
+    /// SYS and its DC, IC, AT and TLBI aliases, with the address or operand
+    /// in `source`. Memory may change (DC ZVA zeroes a block; invalidation
+    /// may discard data).
+    Instruction,
+    /// SYSL: `destination` receives the result.
+    InstructionResult,
+    /// DMB, DSB, ISB, SB, SSBB, PSSBB or CLREX; `immediate` is CRm.
+    Barrier,
+    /// A hint (YIELD, WFE, WFI, SEV, SEVL, ...; unallocated hints execute
+    /// as NOP); `immediate` is the hint number.
+    Hint,
+    /// SVC #`immediate`: a call into the operating system. It reads the
+    /// registers `call_arguments` names and memory; X0, X1, NZCV and memory
+    /// receive values the kernel
+    /// defines (Darwin and the BSDs return in X0 and X1 and report failure
+    /// in the carry flag; Linux changes only X0, so this is a superset).
+    /// Every other register is preserved and execution continues at the
+    /// next instruction. The convention is the kernel's, an assumption.
+    SupervisorCall,
+    /// HVC #`immediate`: X0-X17 and memory receive values the hypervisor
+    /// defines (SMC Calling Convention 1.0).
+    HypervisorCall,
+    /// SMC #`immediate`: as HVC, for the secure monitor.
+    SecureMonitorCall,
+}
+
+impl Aarch64SystemOp {
+    /// The registers the operating system, hypervisor or monitor defines.
+    pub(crate) fn call_results(self) -> &'static [&'static str] {
+        match self {
+            Self::SupervisorCall => &["x0", "x1"],
+            Self::HypervisorCall | Self::SecureMonitorCall => &[
+                "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12",
+                "x13", "x14", "x15", "x16", "x17",
+            ],
+            _ => &[],
+        }
+    }
+
+    /// The registers a call passes: Darwin's SVC (`darwin_svc`, from a
+    /// Mach-O image) the number in X16 and arguments in X0-X7; any other
+    /// SVC the Linux and BSD convention, the number in X8 and arguments in
+    /// X0-X5; HVC and SMC the function identifier and arguments in X0-X7.
+    pub(crate) fn call_arguments(self, name: &str) -> &'static [&'static str] {
+        match self {
+            Self::SupervisorCall if name == "darwin_svc" => {
+                &["x16", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+            }
+            Self::SupervisorCall => &["x8", "x0", "x1", "x2", "x3", "x4", "x5"],
+            Self::HypervisorCall | Self::SecureMonitorCall => {
+                &["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+            }
+            _ => &[],
+        }
+    }
+
+    pub(crate) const fn is_call(self) -> bool {
+        matches!(
+            self,
+            Self::SupervisorCall | Self::HypervisorCall | Self::SecureMonitorCall
+        )
+    }
+
+    /// Whether the effect may change memory.
+    pub(crate) const fn writes_memory(self) -> bool {
+        self.is_call() || matches!(self, Self::Instruction)
+    }
+
+    /// The name the pseudocode gives the effect.
+    pub(crate) fn intrinsic(self, name: &str, immediate: Option<u16>) -> String {
+        match self {
+            Self::ReadRegister => format!("__mrs_{name}"),
+            Self::WriteRegister => format!("__msr_{name}"),
+            Self::WritePstate => format!("__msr_{name}_{}", immediate.unwrap_or(0)),
+            Self::Instruction | Self::InstructionResult => format!("__{name}"),
+            Self::Hint if name == "hint" => format!("__hint_{}", immediate.unwrap_or(0)),
+            Self::Barrier | Self::Hint => format!("__{name}"),
+            Self::SupervisorCall | Self::HypervisorCall | Self::SecureMonitorCall => {
+                format!("__{name}_{:#x}", immediate.unwrap_or(0))
+            }
+        }
+    }
+
+    /// Whether the fields of an effect fit this operation.
+    pub(crate) fn valid(
+        self,
+        name: &str,
+        immediate: Option<u16>,
+        source: Option<&Value>,
+        destination: Option<&RegisterSlice>,
+    ) -> bool {
+        let x_register = |slice: &RegisterSlice| {
+            slice.low_bit == 0
+                && slice.bits == 64
+                && slice
+                    .root
+                    .strip_prefix('x')
+                    .and_then(|number| number.parse::<u8>().ok())
+                    .is_some_and(|number| number < 31)
+        };
+        let named = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+        named
+            && destination.is_none_or(x_register)
+            && match self {
+                Self::ReadRegister | Self::InstructionResult => {
+                    source.is_none() && immediate.is_none()
+                }
+                Self::WriteRegister => {
+                    source.is_some() && immediate.is_none() && destination.is_none()
+                }
+                Self::Instruction => immediate.is_none() && destination.is_none(),
+                Self::WritePstate | Self::Barrier => {
+                    immediate.is_some_and(|value| value < 16)
+                        && source.is_none()
+                        && destination.is_none()
+                }
+                Self::Hint => {
+                    immediate.is_some_and(|value| value < 128)
+                        && source.is_none()
+                        && destination.is_none()
+                }
+                Self::SupervisorCall | Self::HypervisorCall | Self::SecureMonitorCall => {
+                    immediate.is_some() && source.is_none() && destination.is_none()
+                }
+            }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64PacOp {
+    Sign,
+    Authenticate,
+    Strip,
+}
+
+/// The instruction-address keys A and B, the data-address keys A and B.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64PacKey {
+    Ia,
+    Ib,
+    Da,
+    Db,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Aarch64TrapKind {
+    /// BRK: a breakpoint exception.
+    Breakpoint,
+    /// UDF: a permanently undefined encoding.
+    Undefined,
+    /// HLT: a halting debug event, or an undefined instruction when halting
+    /// is disabled.
+    Halt,
+}
+
+/// Characters of instruction text an `InstructionBytes` holds in place:
+/// the hexadecimal text of an instruction of up to eleven bytes.
+const INLINE_INSTRUCTION_TEXT: usize = 22;
+
+/// The bytes of an instruction as the text the graph records, held in
+/// place when short.
+///
+/// As a `String` this was an allocation per instruction for eight
+/// characters on average. The text of all but the longest instructions now
+/// lies in the instruction itself. It reads, compares and is stored as the
+/// `str` it holds, whatever that text is.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InstructionBytes(InstructionText);
+
+#[derive(Clone, PartialEq, Eq)]
+enum InstructionText {
+    /// The first `len` bytes of `text` are the text, which is valid UTF-8.
+    Inline {
+        len: u8,
+        text: [u8; INLINE_INSTRUCTION_TEXT],
+    },
+    Long(Box<str>),
+}
+
+impl InstructionBytes {
+    pub fn as_str(&self) -> &str {
+        match &self.0 {
+            // The bytes were copied from a `str` and end where it ended.
+            InstructionText::Inline { len, text } => {
+                std::str::from_utf8(&text[..usize::from(*len)]).unwrap_or_default()
+            }
+            InstructionText::Long(text) => text,
+        }
+    }
+}
+
+impl Default for InstructionBytes {
+    fn default() -> Self {
+        Self::from("")
+    }
+}
+
+impl From<&str> for InstructionBytes {
+    fn from(text: &str) -> Self {
+        if text.len() > INLINE_INSTRUCTION_TEXT {
+            return Self(InstructionText::Long(text.into()));
+        }
+        let mut held = [0; INLINE_INSTRUCTION_TEXT];
+        held[..text.len()].copy_from_slice(text.as_bytes());
+        Self(InstructionText::Inline {
+            len: text.len() as u8,
+            text: held,
+        })
+    }
+}
+
+impl From<String> for InstructionBytes {
+    fn from(text: String) -> Self {
+        Self::from(text.as_str())
+    }
+}
+
+impl From<&String> for InstructionBytes {
+    fn from(text: &String) -> Self {
+        Self::from(text.as_str())
+    }
+}
+
+impl std::ops::Deref for InstructionBytes {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<str> for InstructionBytes {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for InstructionBytes {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for InstructionBytes {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl std::fmt::Debug for InstructionBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), formatter)
+    }
+}
+
+impl std::fmt::Display for InstructionBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.as_str(), formatter)
+    }
+}
+
+impl Serialize for InstructionBytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for InstructionBytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextVisitor;
+
+        impl serde::de::Visitor<'_> for TextVisitor {
+            type Value = InstructionBytes;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("the bytes of an instruction as text")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<InstructionBytes, E> {
+                Ok(InstructionBytes::from(text))
+            }
+        }
+
+        deserializer.deserialize_str(TextVisitor)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstructionIr {
+    pub address: u64,
+    pub size: u32,
+    /// Original bytes from the disassembly graph, lower-case hexadecimal.
+    pub bytes: InstructionBytes,
+    pub status: LiftStatus,
+    pub effects: Vec<Effect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pe_import: Option<Box<PeImportTransfer>>,
+}
+
+/// Validate the aligned 32-bit address form used by the quadword effect.
+pub(crate) fn r5900_quadword_address_valid(value: &Value) -> bool {
+    if let Value::Constant { value, bits: 32 } = value {
+        return *value & !0xffff_fff0 == 0;
+    }
+    let Value::Binary {
+        op: BinaryOp::And,
+        left,
+        right,
+        bits: 32,
+    } = value
+    else {
+        return false;
+    };
+    if !matches!(
+        right.as_ref(),
+        Value::Constant {
+            value: 0xffff_fff0,
+            bits: 32
+        }
+    ) {
+        return false;
+    }
+    let Value::Address { address, bits: 32 } = left.as_ref() else {
+        return false;
+    };
+    if address.address_bits != 32
+        || address.linear_bits.is_some()
+        || address.segment.is_some()
+        || address.index.is_some()
+        || address.index_signed
+        || address.scale != 1
+    {
+        return false;
+    }
+    match (&address.base, address.absolute) {
+        (None, Some(absolute)) => {
+            address.displacement == 0
+                && u32::try_from(absolute)
+                    .is_ok_and(|address| i16::try_from(address as i32).is_ok())
+        }
+        (Some(slice), None) => {
+            slice.bits == 32
+                && slice.low_bit == 0
+                && matches!(r5900_register_index(&slice.root, "r5900_r"), Some(1..=31))
+                && i16::try_from(address.displacement).is_ok()
+        }
+        _ => false,
+    }
+}
+
+/// A successful R5900 COP1 word access has only the recorded write.
+/// The partial status keeps its unmodeled exception path visible.
+pub(crate) fn r5900_float_memory_partial(instruction: &InstructionIr) -> bool {
+    if instruction.status != LiftStatus::Partial || instruction.size != 4 {
+        return false;
+    }
+    let transfer = match instruction.effects.as_slice() {
+        [transfer]
+        | [
+            transfer,
+            Effect::Branch {
+                target: ControlTarget::Direct { .. },
+                condition: None,
+            },
+        ] => transfer,
+        [
+            Effect::MipsDelaySlot { transfer_address },
+            transfer,
+            Effect::Branch {
+                condition: None, ..
+            }
+            | Effect::MipsBranch { .. }
+            | Effect::MipsReturn { .. },
+        ] if transfer_address.checked_add(4) == Some(instruction.address) => transfer,
+        _ => return false,
+    };
+    let Effect::Write {
+        destination,
+        value: Value::Read { location },
+        zero_extend_upper: false,
+    } = transfer
+    else {
+        return false;
+    };
+    let mut bytes = [0; 4];
+    if decode_hex_into(&instruction.bytes, &mut bytes) != Some(4) {
+        return false;
+    }
+    let word = u32::from_le_bytes(bytes);
+    let (slice, address) = match (word >> 26, destination, location.as_ref()) {
+        (0x31, Location::Register { slice }, Location::Memory { address, bits: 32 })
+        | (0x39, Location::Memory { address, bits: 32 }, Location::Register { slice }) => {
+            (slice, address)
+        }
+        _ => return false,
+    };
+    let matches_slice = |slice: &RegisterSlice, prefix: &str, register: u32| {
+        slice.low_bit == 0
+            && slice.bits == 32
+            && r5900_register_index(&slice.root, prefix).map(u32::from) == Some(register)
+    };
+    if !matches_slice(slice, "r5900_f", (word >> 16) & 31)
+        || address.address_bits != 32
+        || address.linear_bits.is_some()
+        || address.segment.is_some()
+        || address.index.is_some()
+        || address.index_signed
+        || address.scale != 1
+    {
+        return false;
+    }
+    let base = (word >> 21) & 31;
+    let offset = word as i16;
+    match &address.base {
+        None => {
+            base == 0
+                && offset % 4 == 0
+                && address.displacement == 0
+                && address.absolute == Some(u64::from(i32::from(offset) as u32))
+        }
+        Some(slice) => {
+            base != 0
+                && matches_slice(slice, "r5900_r", base)
+                && address.displacement == i64::from(offset)
+                && address.absolute.is_none()
+        }
+    }
+}
+
+/// A division models both destinations on the qualified arithmetic domain.
+/// A partial lift here does not imply other registers become unknown.
+/// A PowerPC instruction whose single register result is exact on the
+/// defined domain and undefined outside it (`divw`, `divd` and their
+/// unsigned forms with a zero divisor or the signed overflow pair, and the
+/// undefined upper word of `mulhw`/`mulhwu` on 64-bit code). Its other
+/// effects are none, so its partial state is that value's domain alone.
+pub(crate) fn power_defined_domain_partial(instruction: &InstructionIr) -> bool {
+    if instruction.status != LiftStatus::Partial {
+        return false;
+    }
+    // SPARC's divisions (`udiv`/`sdiv` with a known %y, `udivx`/`sdivx`)
+    // have the same shape and domain.
+    let power_root = |root: &str| {
+        root.starts_with("ppc_r")
+            || root.starts_with("ppc32_r")
+            || root.starts_with("sparc_")
+            || root.starts_with("sparc32_")
+    };
+    match instruction.effects.as_slice() {
+        [Effect::Aarch64Divide { destination, .. }] => power_root(&destination.root),
+        [
+            Effect::Write {
+                destination: Location::Register { slice },
+                ..
+            },
+        ] => power_root(&slice.root),
+        _ => false,
+    }
+}
+
+pub(crate) fn mips_divide_partial(instruction: &InstructionIr) -> bool {
+    if instruction.status != LiftStatus::Partial {
+        return false;
+    }
+    let [lo, hi] = match instruction.effects.as_slice() {
+        [lo, hi] => [lo, hi],
+        [
+            Effect::MipsDelaySlot { transfer_address },
+            lo,
+            hi,
+            Effect::Branch { .. }
+            | Effect::MipsBranch { .. }
+            | Effect::MipsReturn { .. }
+            | Effect::AbiCall {
+                convention: CallConvention::MipsO32,
+                ..
+            },
+        ] if transfer_address.checked_add(4) == Some(instruction.address) => [lo, hi],
+        _ => return false,
+    };
+    let (Some(quotient), Some(remainder)) = (
+        mips_divide_destination(lo, false),
+        mips_divide_destination(hi, true),
+    ) else {
+        return false;
+    };
+    quotient == remainder
+}
+
+fn mips_divide_destination(effect: &Effect, high: bool) -> Option<(&Value, &Value, bool)> {
+    match effect {
+        Effect::Write {
+            destination: Location::Register { slice },
+            value:
+                Value::MipsDivide {
+                    left,
+                    right,
+                    signed,
+                    remainder,
+                },
+            zero_extend_upper: false,
+        } if *remainder == high
+            && slice.bits == 32
+            && slice.low_bit == 0
+            && slice.root == if high { "mips_hi" } else { "mips_lo" } =>
+        {
+            Some((left, right, *signed))
+        }
+        _ => None,
+    }
+}
+
+/// A modeled scalar delay slot followed by an assumed normal local O32 call.
+pub(crate) fn mips_o32_delay_call(instruction: &InstructionIr) -> bool {
+    (instruction.status == LiftStatus::Exact || mips_divide_partial(instruction))
+        && matches!(
+            instruction.effects.as_slice(),
+            [
+                Effect::MipsDelaySlot { transfer_address },
+                scalar @ ..,
+                Effect::AbiCall {
+                    target: ControlTarget::Direct { .. },
+                    convention: CallConvention::MipsO32,
+                    link_address: Some(link),
+                    go_evidence: None,
+                },
+            ] if transfer_address.checked_add(4) == Some(instruction.address)
+                && *link == u64::from((*transfer_address as u32).wrapping_add(8))
+                && scalar.iter().all(|effect| matches!(effect, Effect::Write { .. } | Effect::Nop))
+        )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IrBlock {
+    pub start: u64,
+    pub successors: Vec<u64>,
+    pub instructions: Vec<InstructionIr>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FunctionIr {
+    pub schema_version: u32,
+    pub source_schema_version: u32,
+    pub entry: u64,
+    /// This covers only the recorded reachable graph, not the whole function.
+    pub status: AnalysisStatus,
+    pub boundary_confidence: BoundaryConfidence,
+    pub blocks: Vec<IrBlock>,
+    pub exact_count: usize,
+    pub partial_count: usize,
+    pub opaque_count: usize,
+    /// Lift status counts per decoded x86-64 mnemonic, sorted by mnemonic.
+    /// Present from the x86-64 core schema onwards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lift_coverage: Vec<MnemonicLiftCoverage>,
+}
+
+/// How many instructions with one mnemonic were lifted at each status.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MnemonicLiftCoverage {
+    /// Lower-case decoder mnemonic, or `(undecoded)` when the recorded
+    /// bytes did not decode to the recorded instruction.
+    pub mnemonic: String,
+    pub exact: usize,
+    pub partial: usize,
+    pub opaque: usize,
+}
+
+/// Sum per-mnemonic coverage rows into one list sorted by mnemonic.
+pub fn merge_lift_coverage<'a>(
+    rows: impl IntoIterator<Item = &'a MnemonicLiftCoverage>,
+) -> Vec<MnemonicLiftCoverage> {
+    let mut merged = std::collections::BTreeMap::<&str, [usize; 3]>::new();
+    for row in rows {
+        let counts = merged.entry(row.mnemonic.as_str()).or_default();
+        counts[0] += row.exact;
+        counts[1] += row.partial;
+        counts[2] += row.opaque;
+    }
+    merged
+        .into_iter()
+        .map(
+            |(mnemonic, [exact, partial, opaque])| MnemonicLiftCoverage {
+                mnemonic: mnemonic.to_owned(),
+                exact,
+                partial,
+                opaque,
+            },
+        )
+        .collect()
+}
+
+pub fn lift_function(graph: &FunctionGraph) -> FunctionIr {
+    lift_function_for_schema(graph, IR_SCHEMA_VERSION)
+}
+
+pub(crate) fn lift_function_for_schema(graph: &FunctionGraph, schema_version: u32) -> FunctionIr {
+    let convention = CallConvention::for_image(&graph.format, &graph.architecture);
+    let mut exact_count = 0;
+    let mut partial_count = 0;
+    let mut opaque_count = 0;
+    let track_coverage = schema_version >= X86_CORE_IR_SCHEMA_VERSION
+        && graph.architecture == "x86_64"
+        || schema_version >= MIPS_I_IR_SCHEMA_VERSION
+            && matches!(
+                graph.architecture.as_str(),
+                "mipsel"
+                    | crate::mips::R5900_ARCHITECTURE
+                    | "cell_ppu"
+                    | "cell_spu"
+                    | crate::power::PPC32_ARCHITECTURE
+                    | crate::power::PPC64_ARCHITECTURE
+                    | crate::power::PPC64LE_ARCHITECTURE
+                    | crate::sparc::SPARC32_ARCHITECTURE
+                    | crate::sparc::SPARC64_ARCHITECTURE
+                    | crate::avr::ARCHITECTURE
+                    | crate::xtensa::WINDOWED_ARCHITECTURE
+                    | crate::xtensa::CALL0_ARCHITECTURE
+                    | crate::mips64::MIPS32_ARCHITECTURE
+                    | crate::mips64::MIPS32LE_ARCHITECTURE
+                    | crate::mips64::MIPSN32_ARCHITECTURE
+                    | crate::mips64::MIPSN32LE_ARCHITECTURE
+                    | crate::mips64::MIPS64_ARCHITECTURE
+                    | crate::mips64::MIPS64LE_ARCHITECTURE
+            );
+    let mut coverage = std::collections::BTreeMap::<String, [usize; 3]>::new();
+    // MIPS32/64: the entry whose `$t9` is the function's address, unless
+    // some edge re-enters the entry block (then `$t9` may hold anything).
+    let mips64_entry = if graph
+        .blocks
+        .iter()
+        .any(|block| block.successors.contains(&graph.entry))
+    {
+        u64::MAX
+    } else {
+        graph.entry
+    };
+    let mips_image = (schema_version >= MIPS_I_IR_SCHEMA_VERSION
+        && graph.architecture == "mipsel"
+        && matches!(graph.format.as_str(), "elf" | "ps-x-exe"))
+    .then(|| mips_delay::decoded_graph(graph));
+    let mut blocks: Vec<IrBlock> = graph
+        .blocks
+        .iter()
+        .map(|block| {
+            let mut mips = mips_image
+                .as_ref()
+                .map(|image| mips_delay::lift_block(image, block, schema_version).into_iter());
+            let mut r5900 = (graph.architecture == crate::mips::R5900_ARCHITECTURE)
+                .then(|| r5900_ir::lift_block(block, schema_version).into_iter());
+            let mut riscv = crate::riscv::Xlen::for_architecture(&graph.architecture)
+                .filter(|_| graph.format == "elf")
+                .map(|xlen| crate::riscv_ir::lift_block(block, xlen).into_iter());
+            let mut power = crate::power::Variant::for_architecture(&graph.architecture)
+                .filter(|_| graph.format == "elf")
+                .map(|variant| {
+                    crate::power_ir::lift_block(block, variant, graph.entry).into_iter()
+                });
+            let mut sparc = crate::sparc::Variant::for_architecture(&graph.architecture)
+                .filter(|_| graph.format == "elf")
+                .map(|variant| crate::sparc_ir::lift_block(block, variant).into_iter());
+            let mut avr = (graph.architecture == crate::avr::ARCHITECTURE && graph.format == "elf")
+                .then(|| crate::avr_ir::lift_block(block).into_iter());
+            let mut xtensa = (crate::xtensa::is_xtensa(&graph.architecture)
+                && graph.format == "elf")
+                .then(|| {
+                    crate::xtensa_ir::lift_block(
+                        block,
+                        crate::xtensa_ir::convention(&graph.architecture),
+                    )
+                    .into_iter()
+                });
+            let mut mips64 = crate::mips64::Variant::for_architecture(&graph.architecture)
+                .filter(|_| graph.format == "elf")
+                .map(|variant| {
+                    crate::mips64_ir::lift_block(block, variant, mips64_entry).into_iter()
+                });
+            let instructions = block
+                .instructions
+                .iter()
+                .map(|record| {
+                    let mut lifted = if let Some(instructions) = &mut mips {
+                        instructions.next().expect("one lift per graph instruction")
+                    } else if let Some(instructions) = &mut r5900 {
+                        instructions
+                            .next()
+                            .expect("one lift per R5900 graph instruction")
+                    } else if let Some(instructions) = &mut riscv {
+                        instructions
+                            .next()
+                            .expect("one lift per RISC-V graph instruction")
+                    } else if let Some(instructions) = &mut power {
+                        instructions
+                            .next()
+                            .expect("one lift per PowerPC graph instruction")
+                    } else if let Some(instructions) = &mut sparc {
+                        instructions
+                            .next()
+                            .expect("one lift per SPARC graph instruction")
+                    } else if let Some(instructions) = &mut avr {
+                        instructions
+                            .next()
+                            .expect("one lift per AVR graph instruction")
+                    } else if let Some(instructions) = &mut xtensa {
+                        instructions
+                            .next()
+                            .expect("one lift per Xtensa graph instruction")
+                    } else if let Some(instructions) = &mut mips64 {
+                        instructions
+                            .next()
+                            .expect("one lift per MIPS32/64 graph instruction")
+                    } else if graph.architecture == "cell_ppu" {
+                        crate::cell_ppu::lift_record(
+                            record,
+                            schema_version >= PPU_CONDITION_IR_SCHEMA_VERSION,
+                        )
+                    } else if graph.architecture == "cell_spu" {
+                        crate::cell_spu::lift_record(
+                            record,
+                            schema_version >= SPU_LOCAL_STORE_IR_SCHEMA_VERSION,
+                        )
+                    } else if crate::aarch64::is_aarch64(&graph.architecture) {
+                        lift_aarch64_record(graph, record, schema_version)
+                    } else if graph.architecture == "x86_64" {
+                        let mut lifted = lift_record_for_schema(record, schema_version);
+                        // INT 29h is a Windows service, so only a PE image
+                        // gives it a meaning beyond a software interrupt.
+                        if schema_version >= NATIVE_COVERAGE_IR_SCHEMA_VERSION
+                            && graph.format == "pe"
+                            && record.bytes == "cd29"
+                        {
+                            lifted.status = LiftStatus::Exact;
+                            lifted.effects = vec![Effect::X86System {
+                                op: X86SystemOp::FastFail,
+                            }];
+                        }
+                        // A system call follows the kernel's convention,
+                        // which the image format names.
+                        let system_call = match (graph.format.as_str(), record.bytes.as_str()) {
+                            ("pe", "0f05" | "cd2e") => Some(X86SystemOp::WindowsSystemCall),
+                            ("elf", "0f05") => Some(X86SystemOp::LinuxSystemCall),
+                            _ => None,
+                        };
+                        if schema_version >= NATIVE_COVERAGE_IR_SCHEMA_VERSION
+                            && let Some(op) = system_call
+                        {
+                            lifted.status = LiftStatus::Exact;
+                            lifted.effects = vec![Effect::X86System { op }];
+                        }
+                        lifted
+                    } else if graph.architecture == "i386"
+                        && matches!(graph.format.as_str(), "elf" | "pe" | crate::xbe::FORMAT)
+                        && schema_version >= I386_IR_SCHEMA_VERSION
+                    {
+                        let mut lifted = x86_32_ir::lift_record(record, schema_version);
+                        // INT 29h is the Windows fast-fail service on i386
+                        // too (IR schema 49).
+                        // INT3 is a breakpoint, as on x86-64.
+                        let op = match record.bytes.as_str() {
+                            "cd29" => Some(X86SystemOp::FastFail),
+                            "cc" => Some(X86SystemOp::Breakpoint),
+                            _ => None,
+                        };
+                        if schema_version >= I386_ABI_IR_SCHEMA_VERSION
+                            && graph.format == "pe"
+                            && let Some(op) = op
+                        {
+                            lifted.status = LiftStatus::Exact;
+                            lifted.effects = vec![Effect::X86System { op }];
+                        }
+                        lifted
+                    } else if schema_version >= ARM32_IR_SCHEMA_VERSION
+                        && graph.architecture == "arm"
+                        && let Some(mode) = graph.arm_mode
+                        && (matches!(graph.format.as_str(), "elf" | "raw_firmware")
+                            || graph.format == "macho"
+                                && graph.schema_version
+                                    == crate::analysis::MACHO_ARMV7_THUMB_SCHEMA
+                                && mode == crate::arm32::ArmMode::Thumb)
+                    {
+                        arm32_ir::lift_record(record, mode, schema_version)
+                    } else {
+                        opaque(record, "unsupported instruction architecture")
+                    };
+                    if lifted.status == LiftStatus::Partial {
+                        let go = (schema_version >= GO_CALL_IR_SCHEMA_VERSION)
+                            .then_some(record.go_call.as_deref())
+                            .flatten();
+                        let platform = convention.or_else(|| {
+                            (schema_version >= I386_GO_CALL_IR_SCHEMA_VERSION
+                                && graph.architecture == "i386"
+                                && go.is_some_and(|go| go.stack_callee.is_some()))
+                            .then_some(CallConvention::GoStackI386)
+                        });
+                        if let Some(platform) = platform {
+                            summarize_call(&mut lifted, platform, go, schema_version);
+                        }
+                    }
+                    if schema_version >= PE_IMPORT_IR_SCHEMA_VERSION {
+                        lifted.pe_import = record.pe_import.clone();
+                    }
+                    match lifted.status {
+                        LiftStatus::Exact => exact_count += 1,
+                        LiftStatus::Partial => partial_count += 1,
+                        LiftStatus::Opaque => opaque_count += 1,
+                    }
+                    if track_coverage {
+                        let counts = coverage.entry(record_mnemonic(record)).or_default();
+                        counts[match lifted.status {
+                            LiftStatus::Exact => 0,
+                            LiftStatus::Partial => 1,
+                            LiftStatus::Opaque => 2,
+                        }] += 1;
+                    }
+                    lifted
+                })
+                .collect();
+            IrBlock {
+                start: block.start,
+                successors: block.successors.clone(),
+                instructions,
+            }
+        })
+        .collect();
+    if schema_version >= I386_ABI_IR_SCHEMA_VERSION && graph.architecture == "i386" {
+        // Calls to frame helpers become exact composed effects.
+        let exact = crate::x86_32_abi::model_calls(graph, &mut blocks, schema_version);
+        exact_count += exact;
+        partial_count -= exact;
+    }
+    FunctionIr {
+        schema_version,
+        source_schema_version: graph.schema_version,
+        entry: graph.entry,
+        status: if graph.status == AnalysisStatus::Complete
+            && partial_count == 0
+            && opaque_count == 0
+        {
+            AnalysisStatus::Complete
+        } else {
+            AnalysisStatus::Partial
+        },
+        boundary_confidence: graph.boundary_confidence,
+        blocks,
+        exact_count,
+        partial_count,
+        opaque_count,
+        lift_coverage: coverage
+            .into_iter()
+            .map(
+                |(mnemonic, [exact, partial, opaque])| MnemonicLiftCoverage {
+                    mnemonic,
+                    exact,
+                    partial,
+                    opaque,
+                },
+            )
+            .collect(),
+    }
+}
+
+/// The decoder's mnemonic for a recorded x86-64 instruction.
+fn record_mnemonic(record: &InstructionRecord) -> String {
+    let mut bytes = [0; 15];
+    let decoded = decode_hex_into(&record.bytes, &mut bytes)
+        .filter(|length| *length == record.size as usize && (1..=15).contains(length))
+        .map(|length| {
+            Decoder::with_ip(64, &bytes[..length], record.address, DecoderOptions::NONE).decode()
+        })
+        .filter(|instruction| {
+            !instruction.is_invalid() && instruction.len() == record.size as usize
+        });
+    match decoded {
+        Some(instruction) => format!("{:?}", instruction.mnemonic()).to_ascii_lowercase(),
+        None => "(undecoded)".to_owned(),
+    }
+}
+
+fn summarize_call(
+    instruction: &mut InstructionIr,
+    platform: CallConvention,
+    go: Option<&GoCallEvidence>,
+    schema_version: u32,
+) {
+    // An authenticated call (BLRAA and its forms) checks its target first.
+    // The check stays in front of the summarized call.
+    let checks = instruction
+        .effects
+        .iter()
+        .take_while(|effect| {
+            matches!(
+                effect,
+                Effect::Aarch64PointerAuth {
+                    destination: None,
+                    ..
+                }
+            )
+        })
+        .count();
+    let (target, link_address) = match &instruction.effects[checks..] {
+        [
+            Effect::Call { target },
+            Effect::Write { .. },
+            Effect::Opaque { .. },
+        ] if platform == CallConvention::Aapcs64 => (
+            target,
+            Some(
+                instruction
+                    .address
+                    .wrapping_add(u64::from(instruction.size)),
+            ),
+        ),
+        [Effect::Call { target }, Effect::Opaque { .. }] if platform != CallConvention::Aapcs64 => {
+            (target, None)
+        }
+        _ => return,
+    };
+    let next = instruction
+        .address
+        .wrapping_add(u64::from(instruction.size));
+    if matches!(target, ControlTarget::Direct { address } if *address == next) {
+        // A call to the next instruction may be used to acquire the PC.
+        return;
+    }
+    let convention = match go {
+        evidence if platform == CallConvention::GoStackI386 => {
+            let stack_callee = evidence.and_then(|go| go.stack_callee.as_ref());
+            if !matches!(target, ControlTarget::Direct { address }
+            if stack_callee.is_some_and(|callee| {
+                callee.address == *address
+                    && callee.function_flags == 0
+                    && callee.function_id == 0
+            })) {
+                return;
+            }
+            CallConvention::GoStackI386
+        }
+        None => platform,
+        Some(evidence)
+            if matches!(target, ControlTarget::Direct { address }
+                if evidence.callee.as_ref().is_some_and(|callee| callee.address == *address)) =>
+        {
+            if platform == CallConvention::Aapcs64 {
+                CallConvention::GoInternalArm64
+            } else {
+                CallConvention::GoInternalAmd64
+            }
+        }
+        // From the native schema: runtime table rows decide the remaining
+        // Go calls on amd64 and arm64 (see `GoAbiEvidence`).
+        Some(GoCallEvidence { abi: Some(abi), .. })
+            if schema_version >= NATIVE_COVERAGE_IR_SCHEMA_VERSION =>
+        {
+            let arm64 = platform == CallConvention::Aapcs64;
+            let direct = |row: &Option<crate::analysis::GoFunctionRow>| {
+                matches!(target, ControlTarget::Direct { address }
+                    if row.as_ref().is_some_and(|row| row.address == *address))
+            };
+            if direct(&abi.morestack_callee) {
+                if arm64 {
+                    CallConvention::GoMorestackArm64
+                } else {
+                    CallConvention::GoMorestackAmd64
+                }
+            } else if direct(&abi.write_barrier_callee) {
+                if arm64 {
+                    CallConvention::GoWriteBarrierArm64
+                } else {
+                    CallConvention::GoWriteBarrierAmd64
+                }
+            } else if (direct(&abi.compiled_callee) && abi.compiled_caller.is_some())
+                || direct(&abi.abi_internal_assembly_callee)
+                || (matches!(target, ControlTarget::Indirect { .. })
+                    && abi.compiled_caller.is_some())
+            {
+                if arm64 {
+                    CallConvention::GoInternalArm64
+                } else {
+                    CallConvention::GoInternalAmd64
+                }
+            } else {
+                CallConvention::GoUnresolved
+            }
+        }
+        Some(_) => CallConvention::GoUnresolved,
+    };
+    let call = Effect::AbiCall {
+        target: target.clone(),
+        convention,
+        link_address,
+        go_evidence: go.cloned().map(Box::new),
+    };
+    instruction.effects.truncate(checks);
+    instruction.effects.push(call);
+}
+
+pub fn lift_record(record: &InstructionRecord) -> InstructionIr {
+    lift_record_for_schema(record, IR_SCHEMA_VERSION)
+}
+
+/// One 32-bit x86 instruction lifted on its own (`crate::x86_32_abi`).
+pub(crate) fn lift_i386_record(record: &InstructionRecord, schema_version: u32) -> InstructionIr {
+    x86_32_ir::lift_record(record, schema_version)
+}
+
+fn vex_extract_candidate(record: &InstructionRecord) -> bool {
+    let bytes = record.bytes.as_bytes();
+    record.flow == "next"
+        && matches!(
+            (record.size, bytes),
+            (4, [b'c' | b'C', b'5', ..]) | (5, [b'c' | b'C', b'4', ..])
+        )
+        && bytes.len() == record.size as usize * 2
+        && bytes[bytes.len() - 4..bytes.len() - 2].eq_ignore_ascii_case(b"7e")
+}
+
+pub(crate) fn graph_has_x86_vex_extract(graph: &FunctionGraph) -> bool {
+    graph.architecture == "x86_64"
+        && graph.format == "pe"
+        && graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|record| {
+                if !vex_extract_candidate(record) {
+                    return false;
+                }
+                let mut bytes = [0; 5];
+                let Some(length) = decode_hex_into(&record.bytes, &mut bytes) else {
+                    return false;
+                };
+                let instruction =
+                    Decoder::with_ip(64, &bytes[..length], record.address, DecoderOptions::NONE)
+                        .decode();
+                !instruction.is_invalid()
+                    && instruction.len() == length
+                    && x86_simd::vex_extract_width(&instruction).is_some()
+            })
+}
+
+/// Whether the record's bytes hold, within their first six, the opcode pair
+/// of a legacy packed conversion: `0F 5A`, `0F 5B` or `0F E6`.
+fn packed_convert_candidate(record: &InstructionRecord) -> bool {
+    let bytes = record.bytes.as_bytes();
+    if record.flow != "next" || bytes.len() != record.size as usize * 2 || bytes.len() < 6 {
+        return false;
+    }
+    bytes
+        .chunks_exact(2)
+        .zip(bytes.chunks_exact(2).skip(1))
+        .take(5)
+        .any(|(first, second)| {
+            first.eq_ignore_ascii_case(b"0f")
+                && (second.eq_ignore_ascii_case(b"5a")
+                    || second.eq_ignore_ascii_case(b"5b")
+                    || second.eq_ignore_ascii_case(b"e6"))
+        })
+}
+
+/// Whether IR schema 48 lifts a packed conversion of this graph that the
+/// earlier x86-64 schemas leave opaque. As for the VEX extraction of schema
+/// 46, only PE32+ x86-64 graphs select the schema.
+pub(crate) fn graph_has_x86_packed_convert(graph: &FunctionGraph) -> bool {
+    graph.architecture == "x86_64"
+        && graph.format == "pe"
+        && graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|record| {
+                if !packed_convert_candidate(record) {
+                    return false;
+                }
+                let mut bytes = [0; 15];
+                let Some(length) = decode_hex_into(&record.bytes, &mut bytes) else {
+                    return false;
+                };
+                // A record of a stored graph may claim more bytes than an
+                // instruction has: such a record is no candidate, and must
+                // not index past the buffer.
+                if length != record.size as usize || length > bytes.len() {
+                    return false;
+                }
+                let instruction =
+                    Decoder::with_ip(64, &bytes[..length], record.address, DecoderOptions::NONE)
+                        .decode();
+                !instruction.is_invalid()
+                    && instruction.len() == length
+                    && x86_simd::lift_packed_convert(&instruction).is_some()
+            })
+}
+
+/// Whether an instruction of this PE32+ x86-64 graph names XMM0 to XMM3 (or
+/// their YMM and ZMM forms) as its first operand, or writes XMM0 implicitly:
+/// the registers that carry a floating-point return value and the first
+/// four floating-point arguments under the Microsoft x64 convention. Such a
+/// graph selects semantic row 74 (row 72 under sweep profile v113), which
+/// renders a value left in one of them where it can and reports one
+/// the pseudocode does not show. An instruction that only reads its
+/// first operand selects the row as well: under row 72 that changes no
+/// text, and under row 74 at most the signature, which lists a parameter
+/// the body reads from an XMM register.
+pub(crate) fn graph_has_x86_xmm_argument_write(graph: &FunctionGraph) -> bool {
+    use iced_x86::OpKind;
+    graph.architecture == "x86_64"
+        && graph.format == "pe"
+        && graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|record| {
+                // No such instruction is shorter than three bytes.
+                if record.size < 3
+                    || record.flow == "invalid"
+                    || record.bytes.len() != record.size as usize * 2
+                {
+                    return false;
+                }
+                let mut bytes = [0; 15];
+                let Some(length) = decode_hex_into(&record.bytes, &mut bytes) else {
+                    return false;
+                };
+                if length != record.size as usize || length > bytes.len() {
+                    return false;
+                }
+                let instruction =
+                    Decoder::with_ip(64, &bytes[..length], record.address, DecoderOptions::NONE)
+                        .decode();
+                if instruction.is_invalid() || instruction.len() != length {
+                    return false;
+                }
+                let first = instruction.op0_kind() == OpKind::Register && {
+                    let register = instruction.op0_register();
+                    register.is_vector_register() && register.number() < 4
+                };
+                first
+                    || matches!(
+                        instruction.mnemonic(),
+                        Mnemonic::Pcmpistrm
+                            | Mnemonic::Pcmpestrm
+                            | Mnemonic::Vpcmpistrm
+                            | Mnemonic::Vpcmpestrm
+                    )
+            })
+}
+
+fn lift_record_for_schema(record: &InstructionRecord, schema_version: u32) -> InstructionIr {
+    let mut bytes = [0; 15];
+    let Some(length) = decode_hex_into(&record.bytes, &mut bytes) else {
+        return opaque(record, "invalid source byte encoding");
+    };
+    if length != record.size as usize || length == 0 || length > bytes.len() {
+        return opaque(
+            record,
+            "source byte length does not match instruction record",
+        );
+    }
+    let mut decoder = Decoder::with_ip(64, &bytes[..length], record.address, DecoderOptions::NONE);
+    let instruction = decoder.decode();
+    if instruction.is_invalid() || instruction.len() != length || instruction.ip() != record.address
+    {
+        return opaque(
+            record,
+            "source bytes do not decode to the recorded instruction",
+        );
+    }
+    let expanded_x86 = schema_version > LEGACY_IR_SCHEMA_VERSION;
+    let (status, effects) = if expanded_x86
+        && bytes[..length] == [0xf3, 0x0f, 0x1e, 0xfa]
+        && instruction.mnemonic() == Mnemonic::Endbr64
+    {
+        (LiftStatus::Exact, vec![Effect::X86Endbranch])
+    } else if schema_version >= X86_VEX_EXTRACT_IR_SCHEMA_VERSION
+        && vex_extract_candidate(record)
+        && let Some(effect) = x86_simd::lift_vex_extract(&instruction)
+    {
+        (LiftStatus::Exact, vec![effect])
+    } else {
+        lift_decoded(&instruction, schema_version)
+    };
+    InstructionIr {
+        address: record.address,
+        size: record.size,
+        bytes: record.bytes.as_str().into(),
+        status,
+        effects,
+        pe_import: None,
+    }
+}
+
+fn lift_decoded(instruction: &Instruction, schema_version: u32) -> (LiftStatus, Vec<Effect>) {
+    if schema_version >= NATIVE_COVERAGE_IR_SCHEMA_VERSION {
+        // Earlier schemas leave an instruction whose memory operand is a
+        // displacement alone (a SIB-encoded disp32, or a segment offset
+        // such as FS:[28h]) opaque outside the move forms. The address is
+        // the sign-extended displacement in 64-bit mode, plus the segment
+        // base for an FS or GS override.
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                DISPLACEMENT_OPERANDS.with(|flag| flag.set(self.0));
+            }
+        }
+        let _reset = Reset(DISPLACEMENT_OPERANDS.with(|flag| flag.replace(true)));
+        return x86_core::lift(instruction, schema_version);
+    }
+    if schema_version >= X86_CORE_IR_SCHEMA_VERSION {
+        return x86_core::lift(instruction, schema_version);
+    }
+    if instruction.has_lock_prefix()
+        || instruction.has_rep_prefix()
+        || instruction.has_repne_prefix()
+    {
+        return unsupported("atomic or repeat prefix semantics are not modeled");
+    }
+    if instruction.flow_control() != FlowControl::Next {
+        return lift_control_flow(instruction, schema_version);
+    }
+    lift_sequential(instruction, schema_version)
+}
+
+/// Lift an instruction whose decoded flow is not plain fallthrough.
+fn lift_control_flow(instruction: &Instruction, schema_version: u32) -> (LiftStatus, Vec<Effect>) {
+    match instruction.flow_control() {
+        FlowControl::ConditionalBranch => {
+            if instruction.condition_code() == ConditionCode::None
+                || !is_near_branch(instruction.op0_kind())
+            {
+                return unsupported("conditional control flow has implicit state changes");
+            }
+            return (
+                LiftStatus::Exact,
+                vec![Effect::Branch {
+                    target: ControlTarget::Direct {
+                        address: instruction.near_branch_target(),
+                    },
+                    condition: Some(format!("{:?}", instruction.condition_code())),
+                }],
+            );
+        }
+        FlowControl::UnconditionalBranch | FlowControl::IndirectBranch => {
+            return match control_target(instruction) {
+                Some(target) => (
+                    LiftStatus::Exact,
+                    vec![Effect::Branch {
+                        target,
+                        condition: None,
+                    }],
+                ),
+                None => unsupported("branch target is not modeled"),
+            };
+        }
+        FlowControl::Call | FlowControl::IndirectCall => {
+            return match control_target(instruction) {
+                Some(target) => (
+                    LiftStatus::Partial,
+                    vec![
+                        Effect::Call { target },
+                        Effect::Opaque {
+                            reason: "ABI-dependent call side effects are not modeled".to_owned(),
+                        },
+                    ],
+                ),
+                None => unsupported("call target and side effects are not modeled"),
+            };
+        }
+        FlowControl::Return => {
+            if schema_version >= RETURN_IR_SCHEMA_VERSION && instruction.mnemonic() != Mnemonic::Ret
+            {
+                return unsupported("non-near x86 return semantics are not modeled");
+            }
+            let stack_pop_bytes = if instruction.op_count() == 0 {
+                0
+            } else if instruction.op_count() == 1 && instruction.op0_kind() == OpKind::Immediate16 {
+                instruction.immediate16()
+            } else {
+                return unsupported("return operand is not modeled");
+            };
+            return (LiftStatus::Exact, vec![Effect::Return { stack_pop_bytes }]);
+        }
+        FlowControl::Interrupt | FlowControl::Exception | FlowControl::XbeginXabortXend => {
+            return unsupported("trap or transactional control flow is not modeled");
+        }
+        FlowControl::Next => {}
+    }
+    unsupported("instruction semantics are not implemented")
+}
+
+/// Lift a fallthrough instruction with the pre-core mnemonic table.
+fn lift_sequential(instruction: &Instruction, schema_version: u32) -> (LiftStatus, Vec<Effect>) {
+    let expanded_x86 = schema_version >= PREVIOUS_IR_SCHEMA_VERSION;
+    match instruction.mnemonic() {
+        Mnemonic::Nop => (LiftStatus::Exact, vec![Effect::Nop]),
+        Mnemonic::Paddb
+        | Mnemonic::Paddw
+        | Mnemonic::Paddd
+        | Mnemonic::Paddq
+        | Mnemonic::Psubb
+        | Mnemonic::Psubw
+        | Mnemonic::Psubd
+        | Mnemonic::Psubq
+        | Mnemonic::Pmullw
+        | Mnemonic::Pmulld
+            if schema_version >= PACKED_INTEGER_IR_SCHEMA_VERSION =>
+        {
+            x86_simd::lift_integer_arithmetic(instruction)
+                .unwrap_or_else(|| unsupported("instruction semantics are not implemented"))
+        }
+        Mnemonic::Movups
+        | Mnemonic::Movupd
+        | Mnemonic::Movaps
+        | Mnemonic::Movapd
+        | Mnemonic::Movdqu
+        | Mnemonic::Movdqa
+        | Mnemonic::Xorps
+        | Mnemonic::Xorpd
+        | Mnemonic::Pxor
+        | Mnemonic::Andps
+        | Mnemonic::Andpd
+        | Mnemonic::Pand
+        | Mnemonic::Orps
+        | Mnemonic::Orpd
+        | Mnemonic::Por
+        | Mnemonic::Movd
+        | Mnemonic::Movq
+        | Mnemonic::Movss
+        | Mnemonic::Movsd
+            if schema_version >= VECTOR_IR_SCHEMA_VERSION =>
+        {
+            x86_simd::lift(instruction)
+                .unwrap_or_else(|| unsupported("instruction semantics are not implemented"))
+        }
+        Mnemonic::Bt
+        | Mnemonic::Bts
+        | Mnemonic::Btr
+        | Mnemonic::Btc
+        | Mnemonic::Bsf
+        | Mnemonic::Bsr
+        | Mnemonic::Popcnt
+        | Mnemonic::Lzcnt
+        | Mnemonic::Tzcnt
+            if schema_version >= WIDE_INTEGER_IR_SCHEMA_VERSION =>
+        {
+            x86_integer_bits::lift(instruction)
+                .unwrap_or_else(|| unsupported("instruction semantics are not implemented"))
+        }
+        Mnemonic::Bswap | Mnemonic::Movbe if schema_version >= BITFIELD_IR_SCHEMA_VERSION => {
+            x86_byte_order::lift(instruction)
+        }
+        Mnemonic::Mov => lift_mov(instruction, schema_version >= VECTOR_IR_SCHEMA_VERSION),
+        Mnemonic::Movzx => lift_extend(instruction, false),
+        Mnemonic::Movsx | Mnemonic::Movsxd => lift_extend(instruction, true),
+        Mnemonic::Push => lift_push(instruction),
+        Mnemonic::Pop => lift_pop(instruction),
+        Mnemonic::Inc => lift_inc_dec(instruction, BinaryOp::Add, FlagRule::X86Increment),
+        Mnemonic::Dec => lift_inc_dec(instruction, BinaryOp::Subtract, FlagRule::X86Decrement),
+        Mnemonic::Neg | Mnemonic::Not => lift_neg_not(instruction),
+        Mnemonic::Mul | Mnemonic::Imul
+            if schema_version >= WIDE_INTEGER_IR_SCHEMA_VERSION && instruction.op_count() == 1 =>
+        {
+            lift_wide_multiply(instruction)
+        }
+        Mnemonic::Imul => lift_imul(instruction),
+        Mnemonic::Div | Mnemonic::Idiv if expanded_x86 => lift_divide(instruction),
+        Mnemonic::Cwd if expanded_x86 => lift_dividend_high(Register::AX, Register::DX),
+        Mnemonic::Cdq if expanded_x86 => lift_dividend_high(Register::EAX, Register::EDX),
+        Mnemonic::Cqo if expanded_x86 => lift_dividend_high(Register::RAX, Register::RDX),
+        Mnemonic::Seto
+        | Mnemonic::Setno
+        | Mnemonic::Setb
+        | Mnemonic::Setae
+        | Mnemonic::Sete
+        | Mnemonic::Setne
+        | Mnemonic::Setbe
+        | Mnemonic::Seta
+        | Mnemonic::Sets
+        | Mnemonic::Setns
+        | Mnemonic::Setp
+        | Mnemonic::Setnp
+        | Mnemonic::Setl
+        | Mnemonic::Setge
+        | Mnemonic::Setle
+        | Mnemonic::Setg => lift_setcc(instruction),
+        Mnemonic::Cmovo
+        | Mnemonic::Cmovno
+        | Mnemonic::Cmovb
+        | Mnemonic::Cmovae
+        | Mnemonic::Cmove
+        | Mnemonic::Cmovne
+        | Mnemonic::Cmovbe
+        | Mnemonic::Cmova
+        | Mnemonic::Cmovs
+        | Mnemonic::Cmovns
+        | Mnemonic::Cmovp
+        | Mnemonic::Cmovnp
+        | Mnemonic::Cmovl
+        | Mnemonic::Cmovge
+        | Mnemonic::Cmovle
+        | Mnemonic::Cmovg => lift_cmov(instruction),
+        Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shlx => {
+            lift_shift(instruction, BinaryOp::X86ShiftLeft)
+        }
+        Mnemonic::Shr | Mnemonic::Shrx => lift_shift(instruction, BinaryOp::X86ShiftRight),
+        Mnemonic::Sar | Mnemonic::Sarx => {
+            lift_shift(instruction, BinaryOp::X86ShiftArithmeticRight)
+        }
+        Mnemonic::Lea => lift_lea(instruction),
+        Mnemonic::Add => lift_binary(instruction, BinaryOp::Add, true),
+        Mnemonic::Sub => lift_binary(instruction, BinaryOp::Subtract, true),
+        Mnemonic::Xor => lift_binary(instruction, BinaryOp::Xor, true),
+        Mnemonic::And => lift_binary(instruction, BinaryOp::And, true),
+        Mnemonic::Or => lift_binary(instruction, BinaryOp::Or, true),
+        Mnemonic::Cmp => lift_binary(instruction, BinaryOp::Subtract, false),
+        Mnemonic::Test => lift_binary(instruction, BinaryOp::And, false),
+        _ => unsupported("instruction semantics are not implemented"),
+    }
+}
+
+fn lift_mov(instruction: &Instruction, absolute_addresses: bool) -> (LiftStatus, Vec<Effect>) {
+    if instruction.op_count() != 2 {
+        return unsupported("mov operand count is not modeled");
+    }
+    let address = if absolute_addresses {
+        effective_address_with_absolute
+    } else {
+        effective_address
+    };
+    let location = |index| operand_location_with(instruction, index, address);
+    let Some(destination) = location(0) else {
+        return unsupported("mov destination is not modeled");
+    };
+    let bits = location_bits(&destination);
+    let source = match location(1) {
+        Some(source) => (location_bits(&source) == bits).then(|| read(source)),
+        None => operand_immediate(instruction, 1, bits),
+    };
+    let Some(value) = source else {
+        return unsupported("mov source is not modeled");
+    };
+    (
+        LiftStatus::Exact,
+        vec![Effect::Write {
+            zero_extend_upper: zero_extends(&destination),
+            destination,
+            value,
+        }],
+    )
+}
+
+fn lift_extend(instruction: &Instruction, signed: bool) -> (LiftStatus, Vec<Effect>) {
+    let Some(destination @ Location::Register { .. }) = operand_location(instruction, 0) else {
+        return unsupported("extending move destination is not modeled");
+    };
+    let Some(source) = operand_location(instruction, 1) else {
+        return unsupported("extending move source is not modeled");
+    };
+    let bits = location_bits(&destination);
+    let source_bits = location_bits(&source);
+    if source_bits > bits {
+        return unsupported("extending move source is wider than the destination");
+    }
+    let source = read(source);
+    let value = if source_bits == bits {
+        source
+    } else if signed {
+        // Flip the sign bit to bias the input, then remove the bias at
+        // destination width. This represents a signed extension with one read.
+        let sign = 1 << (source_bits - 1);
+        binary_constant(
+            BinaryOp::Subtract,
+            binary_constant(BinaryOp::Xor, source, sign, bits),
+            sign,
+            bits,
+        )
+    } else {
+        binary_constant(BinaryOp::And, source, (1 << source_bits) - 1, bits)
+    };
+    (
+        LiftStatus::Exact,
+        vec![Effect::Write {
+            zero_extend_upper: zero_extends(&destination),
+            destination,
+            value,
+        }],
+    )
+}
+
+fn lift_push(instruction: &Instruction) -> (LiftStatus, Vec<Effect>) {
+    let bytes = -instruction.stack_pointer_increment();
+    if !matches!(bytes, 2 | 8) {
+        return unsupported("push stack width is not modeled");
+    }
+    let bits = (bytes * 8) as u16;
+    let Some(value) = operand_value(instruction, 0, bits) else {
+        return unsupported("push operand is not modeled");
+    };
+    (
+        LiftStatus::Exact,
+        vec![
+            Effect::Write {
+                destination: stack_memory(bits, -i64::from(bytes)),
+                value,
+                zero_extend_upper: false,
+            },
+            adjust_stack_pointer(BinaryOp::Subtract, bytes as u64),
+        ],
+    )
+}
+
+fn lift_pop(instruction: &Instruction) -> (LiftStatus, Vec<Effect>) {
+    let bytes = instruction.stack_pointer_increment();
+    if !matches!(bytes, 2 | 8) {
+        return unsupported("pop stack width is not modeled");
+    }
+    let Some(mut destination) = operand_location(instruction, 0) else {
+        return unsupported("pop operand is not modeled");
+    };
+    let bits = (bytes * 8) as u16;
+    if location_bits(&destination) != bits {
+        return unsupported("pop operand width is not modeled");
+    }
+    let mut effects = Vec::with_capacity(2);
+    match &mut destination {
+        Location::Register { slice } if slice.root == "rsp" => {
+            if slice.bits != 64 {
+                return unsupported("partial stack pointer pop is not modeled");
+            }
+            // The loaded value replaces the whole incremented stack pointer.
+        }
+        Location::Memory { address, .. } => {
+            // A stack-pointer base uses the incremented pointer; the load
+            // still reads the old top of the stack.
+            if address.base.as_ref().is_some_and(|base| base.root == "rsp") {
+                address.displacement = address.displacement.wrapping_add(i64::from(bytes));
+            }
+            effects.push(adjust_stack_pointer(BinaryOp::Add, bytes as u64));
+        }
+        Location::Register { .. } => {
+            effects.push(adjust_stack_pointer(BinaryOp::Add, bytes as u64))
+        }
+    }
+    effects.push(Effect::Write {
+        destination,
+        value: read(stack_memory(bits, 0)),
+        zero_extend_upper: false,
+    });
+    (LiftStatus::Exact, effects)
+}
+
+fn stack_pointer() -> RegisterSlice {
+    RegisterSlice {
+        root: "rsp".into(),
+        low_bit: 0,
+        bits: 64,
+    }
+}
+
+fn stack_memory(bits: u16, displacement: i64) -> Location {
+    Location::Memory {
+        address: EffectiveAddress::from(EffectiveAddressParts {
+            segment: None,
+            linear_bits: None,
+            base: Some(stack_pointer()),
+            index: None,
+            index_signed: false,
+            scale: 1,
+            displacement,
+            address_bits: 64,
+            absolute: None,
+        }),
+        bits,
+    }
+}
+
+fn adjust_stack_pointer(op: BinaryOp, bytes: u64) -> Effect {
+    let destination = Location::Register {
+        slice: stack_pointer(),
+    };
+    Effect::Write {
+        value: binary_constant(op, read(destination.clone()), bytes, 64),
+        destination,
+        zero_extend_upper: false,
+    }
+}
+
+fn read(location: Location) -> Value {
+    Value::Read {
+        location: Box::new(location),
+    }
+}
+
+fn binary_constant(op: BinaryOp, left: Value, right: u64, bits: u16) -> Value {
+    binary(op, left, Value::Constant { value: right, bits }, bits)
+}
+
+fn binary(op: BinaryOp, left: Value, right: Value, bits: u16) -> Value {
+    Value::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
+        bits,
+    }
+}
+
+fn lift_inc_dec(
+    instruction: &Instruction,
+    op: BinaryOp,
+    rule: FlagRule,
+) -> (LiftStatus, Vec<Effect>) {
+    let Some(destination) = operand_location(instruction, 0) else {
+        return unsupported("increment or decrement destination is not modeled");
+    };
+    let bits = location_bits(&destination);
+    let left = read(destination.clone());
+    let right = Value::Constant { value: 1, bits };
+    (
+        LiftStatus::Exact,
+        arithmetic_effects(destination, op, left, right, Some(rule)),
+    )
+}
+
+fn lift_shift(instruction: &Instruction, op: BinaryOp) -> (LiftStatus, Vec<Effect>) {
+    let Some(destination) = operand_location(instruction, 0) else {
+        return unsupported("shift destination is not modeled");
+    };
+    let bits = location_bits(&destination);
+    let (left, right, rule) = if instruction.op_count() == 3 {
+        let Some(source) = operand_value(instruction, 1, bits) else {
+            return unsupported("BMI2 shift source is not modeled");
+        };
+        let Some(count) = operand_value(instruction, 2, bits) else {
+            return unsupported("BMI2 shift count is not modeled");
+        };
+        (source, count, None)
+    } else {
+        let Some(count) = operand_value(instruction, 1, 8) else {
+            return unsupported("legacy shift count is not modeled");
+        };
+        let count_mask = if bits == 64 { 63 } else { 31 };
+        let rule = match &count {
+            Value::Constant { value, .. } if (value & count_mask) == 0 => None,
+            _ => Some(FlagRule::X86Shift),
+        };
+        if matches!(destination, Location::Memory { .. })
+            && !matches!(&count, Value::Constant { value, .. } if (value & count_mask) != 0)
+        {
+            return unsupported("a zero shift count may suppress a memory write");
+        }
+        (read(destination.clone()), count, rule)
+    };
+    (
+        LiftStatus::Exact,
+        arithmetic_effects(destination, op, left, right, rule),
+    )
+}
+
+fn lift_neg_not(instruction: &Instruction) -> (LiftStatus, Vec<Effect>) {
+    let Some(destination) = operand_location(instruction, 0) else {
+        return unsupported("NEG or NOT destination is not modeled");
+    };
+    let bits = location_bits(&destination);
+    let source = read(destination.clone());
+    let effects = if instruction.mnemonic() == Mnemonic::Neg {
+        // Subtraction borrows exactly when the original operand is nonzero.
+        arithmetic_effects(
+            destination,
+            BinaryOp::Subtract,
+            Value::Constant { value: 0, bits },
+            source,
+            Some(FlagRule::X86Subtract),
+        )
+    } else {
+        arithmetic_effects(
+            destination,
+            BinaryOp::Xor,
+            source,
+            Value::Constant {
+                value: u64::MAX >> (64 - bits),
+                bits,
+            },
+            None,
+        )
+    };
+    (LiftStatus::Exact, effects)
+}
+
+fn lift_divide(instruction: &Instruction) -> (LiftStatus, Vec<Effect>) {
+    let Some(divisor) = operand_location(instruction, 0) else {
+        return unsupported("divide operand is not modeled");
+    };
+    let bits = location_bits(&divisor);
+    (
+        LiftStatus::Exact,
+        vec![Effect::X86Divide {
+            divisor: read(divisor),
+            bits,
+            signed: instruction.mnemonic() == Mnemonic::Idiv,
+        }],
+    )
+}
+
+fn lift_wide_multiply(instruction: &Instruction) -> (LiftStatus, Vec<Effect>) {
+    let Some(multiplier) = operand_location_with(instruction, 0, effective_address_with_absolute)
+    else {
+        return unsupported("multiply operand is not modeled");
+    };
+    let bits = location_bits(&multiplier);
+    (
+        LiftStatus::Exact,
+        vec![Effect::X86WideMultiply {
+            multiplier: read(multiplier),
+            bits,
+            signed: instruction.mnemonic() == Mnemonic::Imul,
+        }],
+    )
+}
+
+fn lift_dividend_high(low: Register, high: Register) -> (LiftStatus, Vec<Effect>) {
+    let (Some(low), Some(high)) = (register_slice(low), register_slice(high)) else {
+        return unsupported("dividend register is not modeled");
+    };
+    let bits = u16::from(low.bits);
+    let destination = Location::Register { slice: high };
+    (
+        LiftStatus::Exact,
+        vec![Effect::Write {
+            zero_extend_upper: zero_extends(&destination),
+            destination,
+            value: binary_constant(
+                BinaryOp::ShiftArithmeticRight,
+                read(Location::Register { slice: low }),
+                u64::from(bits - 1),
+                bits,
+            ),
+        }],
+    )
+}
+
+fn lift_imul(instruction: &Instruction) -> (LiftStatus, Vec<Effect>) {
+    let operands = instruction.op_count();
+    if !matches!(operands, 2 | 3) {
+        return unsupported("implicit double-width IMUL is not modeled");
+    }
+    let Some(destination @ Location::Register { .. }) = operand_location(instruction, 0) else {
+        return unsupported("IMUL destination is not modeled");
+    };
+    let bits = location_bits(&destination);
+    let Some(left) = operand_value(instruction, operands - 2, bits) else {
+        return unsupported("IMUL left operand is not modeled");
+    };
+    let Some(right) = operand_value(instruction, operands - 1, bits) else {
+        return unsupported("IMUL right operand is not modeled");
+    };
+    (
+        LiftStatus::Exact,
+        arithmetic_effects(
+            destination,
+            BinaryOp::Multiply,
+            left,
+            right,
+            Some(FlagRule::X86SignedMultiply),
+        ),
+    )
+}
+
+fn lift_cmov(instruction: &Instruction) -> (LiftStatus, Vec<Effect>) {
+    let Some(destination @ Location::Register { .. }) = operand_location(instruction, 0) else {
+        return unsupported("CMOV destination is not modeled");
+    };
+    let bits = location_bits(&destination);
+    let Some(source) = operand_value(instruction, 1, bits) else {
+        return unsupported("CMOV source is not modeled");
+    };
+    let value = Value::Select {
+        condition: SelectCondition::X86 {
+            code: format!("{:?}", instruction.condition_code()),
+        },
+        when_true: Box::new(source),
+        when_false: Box::new(read(destination.clone())),
+        bits,
+    };
+    (
+        LiftStatus::Exact,
+        vec![Effect::Write {
+            zero_extend_upper: zero_extends(&destination),
+            destination,
+            value,
+        }],
+    )
+}
+
+fn lift_setcc(instruction: &Instruction) -> (LiftStatus, Vec<Effect>) {
+    let Some(destination) = operand_location(instruction, 0) else {
+        return unsupported("SETcc destination is not modeled");
+    };
+    let bits = location_bits(&destination);
+    let condition = instruction.condition_code();
+    if bits != 8 || condition == ConditionCode::None {
+        return unsupported("SETcc width or condition is not modeled");
+    }
+    (
+        LiftStatus::Exact,
+        vec![Effect::Write {
+            destination,
+            value: Value::Select {
+                condition: SelectCondition::X86 {
+                    code: format!("{condition:?}"),
+                },
+                when_true: Box::new(Value::Constant { value: 1, bits }),
+                when_false: Box::new(Value::Constant { value: 0, bits }),
+                bits,
+            },
+            zero_extend_upper: false,
+        }],
+    )
+}
+
+fn arithmetic_effects(
+    destination: Location,
+    op: BinaryOp,
+    left: Value,
+    right: Value,
+    rule: Option<FlagRule>,
+) -> Vec<Effect> {
+    let bits = location_bits(&destination);
+    let Some(rule) = rule else {
+        return vec![Effect::Write {
+            zero_extend_upper: zero_extends(&destination),
+            destination,
+            value: binary(op, left, right, bits),
+        }];
+    };
+    vec![
+        Effect::Write {
+            zero_extend_upper: zero_extends(&destination),
+            destination,
+            value: binary(op, left.clone(), right.clone(), bits),
+        },
+        Effect::Flags {
+            op,
+            rule,
+            left,
+            right,
+            bits,
+        },
+    ]
+}
+
+fn lift_lea(instruction: &Instruction) -> (LiftStatus, Vec<Effect>) {
+    if instruction.op_count() != 2 || instruction.op1_kind() != OpKind::Memory {
+        return unsupported("lea operands are not modeled");
+    }
+    let Some(destination @ Location::Register { .. }) = operand_location(instruction, 0) else {
+        return unsupported("lea destination is not a general-purpose register");
+    };
+    let Some(address) = effective_address(instruction, false) else {
+        return unsupported("lea address is not modeled");
+    };
+    let bits = location_bits(&destination);
+    (
+        LiftStatus::Exact,
+        vec![Effect::Write {
+            zero_extend_upper: zero_extends(&destination),
+            destination,
+            value: Value::Address { address, bits },
+        }],
+    )
+}
+
+fn lift_binary(
+    instruction: &Instruction,
+    op: BinaryOp,
+    writes_result: bool,
+) -> (LiftStatus, Vec<Effect>) {
+    if instruction.op_count() != 2 {
+        return unsupported("arithmetic operand count is not modeled");
+    }
+    let Some(destination) = operand_location(instruction, 0) else {
+        return unsupported("arithmetic destination is not modeled");
+    };
+    let bits = location_bits(&destination);
+    let left = Value::Read {
+        location: Box::new(destination.clone()),
+    };
+    let Some(right) = operand_value(instruction, 1, bits) else {
+        return unsupported("arithmetic source is not modeled");
+    };
+    let rule = match op {
+        BinaryOp::Add => FlagRule::X86Add,
+        BinaryOp::Subtract => FlagRule::X86Subtract,
+        BinaryOp::Xor | BinaryOp::And | BinaryOp::Or => FlagRule::X86Logic,
+        _ => return unsupported("binary arithmetic flag rule is not modeled"),
+    };
+    let effects = if writes_result {
+        arithmetic_effects(destination, op, left, right, Some(rule))
+    } else {
+        vec![Effect::Flags {
+            op,
+            rule,
+            left,
+            right,
+            bits,
+        }]
+    };
+    (LiftStatus::Exact, effects)
+}
+
+fn control_target(instruction: &Instruction) -> Option<ControlTarget> {
+    if instruction.op_count() != 1 {
+        return None;
+    }
+    if is_near_branch(instruction.op0_kind()) {
+        return Some(ControlTarget::Direct {
+            address: instruction.near_branch_target(),
+        });
+    }
+    operand_value(instruction, 0, 64).map(|value| ControlTarget::Indirect { value })
+}
+
+fn is_near_branch(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
+    )
+}
+
+fn operand_location(instruction: &Instruction, operand: u32) -> Option<Location> {
+    operand_location_with(instruction, operand, effective_address)
+}
+
+fn operand_location_with(
+    instruction: &Instruction,
+    operand: u32,
+    address: fn(&Instruction, bool) -> Option<EffectiveAddress>,
+) -> Option<Location> {
+    match instruction.op_kind(operand) {
+        OpKind::Register => register_slice(instruction.op_register(operand))
+            .map(|slice| Location::Register { slice }),
+        OpKind::Memory => {
+            let bits = instruction.memory_size().size().checked_mul(8)?;
+            if !matches!(bits, 8 | 16 | 32 | 64) {
+                return None;
+            }
+            Some(Location::Memory {
+                address: address(instruction, true)?,
+                bits: bits as u16,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn operand_value(instruction: &Instruction, operand: u32, expected_bits: u16) -> Option<Value> {
+    if let Some(location) = operand_location(instruction, operand) {
+        return (location_bits(&location) == expected_bits).then(|| read(location));
+    }
+    operand_immediate(instruction, operand, expected_bits)
+}
+
+fn operand_immediate(instruction: &Instruction, operand: u32, expected_bits: u16) -> Option<Value> {
+    let (value, bits) = match instruction.op_kind(operand) {
+        OpKind::Immediate8 => (u64::from(instruction.immediate8()), 8),
+        OpKind::Immediate16 => (u64::from(instruction.immediate16()), 16),
+        OpKind::Immediate32 => (u64::from(instruction.immediate32()), 32),
+        OpKind::Immediate64 => (instruction.immediate64(), 64),
+        OpKind::Immediate8to16 => (instruction.immediate8to16() as u16 as u64, 16),
+        OpKind::Immediate8to32 => (instruction.immediate8to32() as u32 as u64, 32),
+        OpKind::Immediate8to64 => (instruction.immediate8to64() as u64, 64),
+        OpKind::Immediate32to64 => (instruction.immediate32to64() as u64, 64),
+        _ => return None,
+    };
+    if bits != expected_bits {
+        return None;
+    }
+    Some(Value::Constant { value, bits })
+}
+
+thread_local! {
+    /// Whether the instruction being lifted may address memory by a
+    /// displacement alone outside the move forms (IR schema 33). Set only
+    /// for the duration of one `lift_decoded` call.
+    static DISPLACEMENT_OPERANDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn effective_address(instruction: &Instruction, include_segment: bool) -> Option<EffectiveAddress> {
+    decode_address(
+        instruction,
+        include_segment,
+        DISPLACEMENT_OPERANDS.with(std::cell::Cell::get),
+    )
+}
+
+fn effective_address_with_absolute(
+    instruction: &Instruction,
+    include_segment: bool,
+) -> Option<EffectiveAddress> {
+    decode_address(instruction, include_segment, true)
+}
+
+fn decode_address(
+    instruction: &Instruction,
+    include_segment: bool,
+    absolute_addresses: bool,
+) -> Option<EffectiveAddress> {
+    let segment = if include_segment {
+        match instruction.segment_prefix() {
+            Register::FS => Some("fs".to_owned()),
+            Register::GS => Some("gs".to_owned()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if instruction.is_ip_rel_memory_operand() {
+        return Some(EffectiveAddress::from(EffectiveAddressParts {
+            segment,
+            linear_bits: None,
+            base: None,
+            index: None,
+            index_signed: false,
+            scale: 1,
+            displacement: 0,
+            address_bits: 64,
+            absolute: Some(instruction.ip_rel_memory_address()),
+        }));
+    }
+    let base = match instruction.memory_base() {
+        Register::None => None,
+        register => Some(register_slice(register)?),
+    };
+    let index = match instruction.memory_index() {
+        Register::None => None,
+        register => Some(register_slice(register)?),
+    };
+    if absolute_addresses && base.is_none() && index.is_none() {
+        // iced-x86 reports the decoded address width for a displacement-only
+        // operand. In 64-bit mode it has already sign-extended a SIB disp32.
+        let (address_bits, absolute) = match instruction.memory_displ_size() {
+            4 => (32, u64::from(instruction.memory_displacement32())),
+            8 => (64, instruction.memory_displacement64()),
+            _ => return None,
+        };
+        return Some(EffectiveAddress::from(EffectiveAddressParts {
+            segment,
+            linear_bits: None,
+            base: None,
+            index: None,
+            index_signed: false,
+            scale: 1,
+            displacement: 0,
+            address_bits,
+            absolute: Some(absolute),
+        }));
+    }
+    let address_bits = base.as_ref().or(index.as_ref())?.bits;
+    Some(EffectiveAddress::from(EffectiveAddressParts {
+        segment,
+        linear_bits: None,
+        base,
+        index,
+        index_signed: false,
+        scale: instruction.memory_index_scale(),
+        displacement: instruction.memory_displacement64() as i64,
+        address_bits,
+        absolute: None,
+    }))
+}
+
+fn register_slice(register: Register) -> Option<RegisterSlice> {
+    let root = match register.full_register() {
+        Register::RAX => "rax",
+        Register::RCX => "rcx",
+        Register::RDX => "rdx",
+        Register::RBX => "rbx",
+        Register::RSP => "rsp",
+        Register::RBP => "rbp",
+        Register::RSI => "rsi",
+        Register::RDI => "rdi",
+        Register::R8 => "r8",
+        Register::R9 => "r9",
+        Register::R10 => "r10",
+        Register::R11 => "r11",
+        Register::R12 => "r12",
+        Register::R13 => "r13",
+        Register::R14 => "r14",
+        Register::R15 => "r15",
+        _ => return None,
+    };
+    let bits = register.size().checked_mul(8)? as u8;
+    Some(RegisterSlice {
+        root: root.into(),
+        low_bit: if matches!(
+            register,
+            Register::AH | Register::CH | Register::DH | Register::BH
+        ) {
+            8
+        } else {
+            0
+        },
+        bits,
+    })
+}
+
+fn location_bits(location: &Location) -> u16 {
+    match location {
+        Location::Register { slice } => u16::from(slice.bits),
+        Location::Memory { bits, .. } => *bits,
+    }
+}
+
+fn zero_extends(location: &Location) -> bool {
+    matches!(location, Location::Register { slice }
+        if slice.bits == 32 && slice.low_bit == 0 && slice.root_bits() == 64)
+}
+
+fn unsupported(reason: &str) -> (LiftStatus, Vec<Effect>) {
+    (
+        LiftStatus::Opaque,
+        vec![Effect::Opaque {
+            reason: reason.to_owned(),
+        }],
+    )
+}
+
+pub(crate) fn opaque(record: &InstructionRecord, reason: &str) -> InstructionIr {
+    InstructionIr {
+        address: record.address,
+        size: record.size,
+        bytes: record.bytes.as_str().into(),
+        status: LiftStatus::Opaque,
+        effects: vec![Effect::Opaque {
+            reason: reason.to_owned(),
+        }],
+        pe_import: None,
+    }
+}
+
+pub(crate) fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    for pair in hex.as_bytes().chunks_exact(2) {
+        bytes.push(decode_hex_pair(pair)?);
+    }
+    Some(bytes)
+}
+
+// Validate all input, even when only its prefix fits. The lifters can then
+// distinguish invalid byte encoding from a valid but oversized instruction.
+pub(crate) fn decode_hex_into(hex: &str, buffer: &mut [u8]) -> Option<usize> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+        let byte = decode_hex_pair(pair)?;
+        if let Some(output) = buffer.get_mut(index) {
+            *output = byte;
+        }
+    }
+    Some(hex.len() / 2)
+}
+
+fn decode_hex_pair(pair: &[u8]) -> Option<u8> {
+    let hi = (pair[0] as char).to_digit(16)?;
+    let lo = (pair[1] as char).to_digit(16)?;
+    Some(((hi << 4) | lo) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The last schema before the x86-64 core semantics.
+    const PRE_CORE: u32 = AARCH64_PACKED_FP_IR_SCHEMA_VERSION;
+
+    /// A lifted function holds an effect list per instruction, and every
+    /// effect, value and location is as large as its largest variant. A
+    /// rarely used variant that grows past these bounds grows the lifted
+    /// form of every function: hold its large field out of line instead.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn semantic_types_keep_their_sizes() {
+        use std::mem::size_of;
+        let sizes = [
+            ("EffectiveAddress", size_of::<EffectiveAddress>(), 8),
+            ("RegisterSlice", size_of::<RegisterSlice>(), 24),
+            ("Location", size_of::<Location>(), 24),
+            ("Value", size_of::<Value>(), 48),
+            ("Effect", size_of::<Effect>(), 104),
+            ("InstructionIr", size_of::<InstructionIr>(), 72),
+        ];
+        for (name, size, bound) in sizes {
+            assert!(size <= bound, "{name} is {size} bytes, over {bound}");
+        }
+    }
+
+    #[test]
+    fn instruction_bytes_read_and_are_stored_as_their_text_whatever_its_length() {
+        let longest_in_place = "0".repeat(INLINE_INSTRUCTION_TEXT);
+        let fifteen_bytes = "66".repeat(15);
+        for text in [
+            "",
+            "90",
+            "488945f8",
+            longest_in_place.as_str(),
+            fifteen_bytes.as_str(),
+            "not hexadecimal: \u{e9}\"",
+        ] {
+            let bytes = InstructionBytes::from(text);
+            assert_eq!(bytes.as_str(), text);
+            assert_eq!(bytes.len(), text.len());
+            assert!(bytes == text && bytes == *text && bytes == text.to_owned());
+            assert_eq!(bytes, InstructionBytes::from(text.to_owned()));
+            assert_eq!(
+                matches!(bytes.0, InstructionText::Inline { .. }),
+                text.len() <= INLINE_INSTRUCTION_TEXT
+            );
+            assert_eq!(format!("{bytes}"), text);
+            assert_eq!(format!("{bytes:?}"), format!("{text:?}"));
+            let stored = serde_json::to_string(&bytes).unwrap();
+            assert_eq!(stored, serde_json::to_string(text).unwrap());
+            assert_eq!(
+                serde_json::from_str::<InstructionBytes>(&stored).unwrap(),
+                bytes
+            );
+        }
+        assert_eq!(InstructionBytes::default().as_str(), "");
+        assert_ne!(InstructionBytes::from("90"), InstructionBytes::from("9000"));
+        // Text that ends inside the space held in place does not read the
+        // rest of it.
+        assert_ne!(InstructionBytes::from("90"), InstructionBytes::from("90\0"));
+    }
+
+    #[test]
+    fn a_register_name_is_shared_and_reads_as_its_text() {
+        let first = RegisterName::new("rax");
+        let again = RegisterName::from("rax".to_owned());
+        assert!(Arc::ptr_eq(&first.0, &again.0));
+        assert_eq!(first, again);
+        assert_ne!(first, RegisterName::new("rbx"));
+        assert!(first == "rax" && first == *"rax" && first == "rax".to_owned());
+        assert!("rax" == first && "rax".to_owned() == first);
+        assert_eq!(first.as_str(), "rax");
+        assert_eq!(first.len(), 3);
+        assert!(RegisterName::new("r10") < RegisterName::new("r9"));
+        assert_eq!(format!("{first}"), "rax");
+        assert_eq!(format!("{first:?}"), format!("{:?}", "rax"));
+        assert_eq!(String::from(&first), "rax");
+        // Stored as the text alone, and equal after a round trip.
+        let slice = RegisterSlice {
+            root: "xmm0".into(),
+            low_bit: 0,
+            bits: 128,
+        };
+        let stored = serde_json::to_string(&slice).unwrap();
+        assert_eq!(stored, r#"{"root":"xmm0","low_bit":0,"bits":128}"#);
+        assert_eq!(
+            serde_json::from_str::<RegisterSlice>(&stored).unwrap(),
+            slice
+        );
+        let escaped: RegisterName = serde_json::from_str(r#""a\"b""#).unwrap();
+        assert_eq!(escaped.as_str(), "a\"b");
+        // A hash table of names answers a `str`.
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(first.clone());
+        assert!(seen.contains("rax") && !seen.contains("rbx"));
+        // A name another thread made is equal, though not the same storage.
+        let other = std::thread::spawn(|| RegisterName::new("rax"))
+            .join()
+            .unwrap();
+        assert_eq!(other, first);
+    }
+
+    fn lift(bytes: &[u8]) -> InstructionIr {
+        lift_for_schema(bytes, IR_SCHEMA_VERSION)
+    }
+
+    fn lift_for_schema(bytes: &[u8], schema_version: u32) -> InstructionIr {
+        let record = InstructionRecord {
+            address: 0x1000,
+            size: bytes.len() as u32,
+            bytes: bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+            text: String::new(),
+            flow: String::new(),
+            successors: Vec::new(),
+            jump_table: None,
+            go_call: None,
+            thumb_it: None,
+            pe_import: None,
+            xbe_kernel_import: None,
+        };
+        lift_record_for_schema(&record, schema_version)
+    }
+
+    #[test]
+    fn schema_33_lifts_displacement_only_operands_of_every_integer_instruction() {
+        let absolute = |segment: Option<&str>, address: u64| {
+            EffectiveAddress::from(EffectiveAddressParts {
+                segment: segment.map(str::to_owned),
+                linear_bits: None,
+                base: None,
+                index: None,
+                index_signed: false,
+                scale: 1,
+                displacement: 0,
+                address_bits: 64,
+                absolute: Some(address),
+            })
+        };
+        // sub rax, fs:[28h] (64 48 2b 04 25 28 00 00 00): the stack
+        // protector's check reads FS base + 0x28.
+        let check = [0x64, 0x48, 0x2b, 0x04, 0x25, 0x28, 0, 0, 0];
+        let ir = lift_for_schema(&check, NATIVE_COVERAGE_IR_SCHEMA_VERSION);
+        assert_eq!(ir.status, LiftStatus::Exact);
+        let reads_canary = |value: &Value| {
+            matches!(value, Value::Read { location } if matches!(location.as_ref(),
+                Location::Memory { address, bits: 64 } if *address == absolute(Some("fs"), 0x28)))
+        };
+        assert!(ir.effects.iter().any(|effect| matches!(effect,
+            Effect::Flags { right, .. } if reads_canary(right))));
+        // test byte ptr [7FFE02F0h], 2 (f6 04 25 f0 02 fe 7f 02): Windows'
+        // shared user data, a sign-extended disp32 address.
+        let shared = [0xf6, 0x04, 0x25, 0xf0, 0x02, 0xfe, 0x7f, 0x02];
+        let ir = lift_for_schema(&shared, NATIVE_COVERAGE_IR_SCHEMA_VERSION);
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(ir.effects.iter().any(|effect| matches!(effect,
+            Effect::Flags { left: Value::Read { location }, .. }
+                if matches!(location.as_ref(), Location::Memory { address, bits: 8 }
+                    if *address == absolute(None, 0x7ffe_02f0)))));
+        // Schema 32 keeps both opaque, as it shipped.
+        for bytes in [&check[..], &shared[..]] {
+            assert_ne!(
+                lift_for_schema(bytes, IR_SCHEMA_VERSION).status,
+                LiftStatus::Exact
+            );
+        }
+    }
+
+    #[test]
+    fn int_29h_is_a_fast_fail_only_in_a_pe_image() {
+        let record = InstructionRecord {
+            address: 0x1000,
+            size: 2,
+            bytes: "cd29".to_owned(),
+            text: "int 29h".to_owned(),
+            flow: "trap".to_owned(),
+            successors: Vec::new(),
+            jump_table: None,
+            go_call: None,
+            thumb_it: None,
+            pe_import: None,
+            xbe_kernel_import: None,
+        };
+        let mut graph = FunctionGraph {
+            schema_version: 2,
+            exception_cleanup: None,
+            stage: "reachable_disassembly".to_owned(),
+            format: "pe".to_owned(),
+            architecture: "x86_64".to_owned(),
+            arm_mode: None,
+            entry: 0x1000,
+            limits: crate::analysis::Limits {
+                max_instructions: 8,
+                max_blocks: 8,
+            },
+            status: AnalysisStatus::Partial,
+            boundary_confidence: BoundaryConfidence::Unknown,
+            instruction_count: 1,
+            blocks: vec![crate::analysis::Block {
+                start: 0x1000,
+                instructions: vec![record],
+                successors: Vec::new(),
+            }],
+            call_targets: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let effects = |graph: &FunctionGraph, schema| {
+            lift_function_for_schema(graph, schema).blocks[0].instructions[0]
+                .effects
+                .clone()
+        };
+        assert_eq!(
+            effects(&graph, NATIVE_COVERAGE_IR_SCHEMA_VERSION),
+            [Effect::X86System {
+                op: X86SystemOp::FastFail
+            }]
+        );
+        assert_ne!(
+            effects(&graph, IR_SCHEMA_VERSION),
+            [Effect::X86System {
+                op: X86SystemOp::FastFail
+            }]
+        );
+        graph.format = "elf".to_owned();
+        assert_ne!(
+            effects(&graph, NATIVE_COVERAGE_IR_SCHEMA_VERSION),
+            [Effect::X86System {
+                op: X86SystemOp::FastFail
+            }]
+        );
+    }
+
+    #[test]
+    fn system_calls_follow_the_kernel_the_image_format_names() {
+        let graph = |format: &str, bytes: &str| FunctionGraph {
+            schema_version: 2,
+            exception_cleanup: None,
+            stage: "reachable_disassembly".to_owned(),
+            format: format.to_owned(),
+            architecture: "x86_64".to_owned(),
+            arm_mode: None,
+            entry: 0x1000,
+            limits: crate::analysis::Limits {
+                max_instructions: 8,
+                max_blocks: 8,
+            },
+            status: AnalysisStatus::Complete,
+            boundary_confidence: BoundaryConfidence::Unknown,
+            instruction_count: 1,
+            blocks: vec![crate::analysis::Block {
+                start: 0x1000,
+                instructions: vec![InstructionRecord {
+                    address: 0x1000,
+                    size: 2,
+                    bytes: bytes.to_owned(),
+                    text: String::new(),
+                    flow: "next".to_owned(),
+                    successors: vec![0x1002],
+                    jump_table: None,
+                    go_call: None,
+                    thumb_it: None,
+                    pe_import: None,
+                    xbe_kernel_import: None,
+                }],
+                successors: vec![0x1002],
+            }],
+            call_targets: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let lifted = |format: &str, bytes: &str, schema| {
+            let ir = lift_function_for_schema(&graph(format, bytes), schema);
+            let instruction = ir.blocks[0].instructions[0].clone();
+            (instruction.status, instruction.effects)
+        };
+        let system = |op| (LiftStatus::Exact, vec![Effect::X86System { op }]);
+        let native = NATIVE_COVERAGE_IR_SCHEMA_VERSION;
+        assert_eq!(
+            lifted("pe", "0f05", native),
+            system(X86SystemOp::WindowsSystemCall)
+        );
+        assert_eq!(
+            lifted("pe", "cd2e", native),
+            system(X86SystemOp::WindowsSystemCall)
+        );
+        assert_eq!(
+            lifted("elf", "0f05", native),
+            system(X86SystemOp::LinuxSystemCall)
+        );
+        // INT 2Eh is no Linux service; Mach-O has its own kernel convention.
+        for (format, bytes) in [("elf", "cd2e"), ("macho", "0f05"), ("macho", "cd2e")] {
+            let (_, effects) = lifted(format, bytes, native);
+            assert!(
+                !effects.iter().any(|effect| matches!(
+                    effect,
+                    Effect::X86System {
+                        op: X86SystemOp::WindowsSystemCall | X86SystemOp::LinuxSystemCall
+                    }
+                )),
+                "{format} {bytes}: {effects:?}"
+            );
+        }
+        // IR schema 32 (sweep v45) keeps its shipped lift.
+        for format in ["pe", "elf"] {
+            assert_eq!(
+                lifted(format, "0f05", IR_SCHEMA_VERSION),
+                lifted("macho", "0f05", IR_SCHEMA_VERSION)
+            );
+        }
+    }
+
+    #[test]
+    fn implicit_multiply_preserves_width_and_old_schema() {
+        for (bytes, bits, signed) in [
+            (&[0xf6, 0xe4][..], 8, false),    // mul ah
+            (&[0x66, 0xf7, 0xeb], 16, true),  // imul bx
+            (&[0xf7, 0xe0], 32, false),       // mul eax
+            (&[0x48, 0xf7, 0xea], 64, true),  // imul rdx
+            (&[0x48, 0xf7, 0x26], 64, false), // mul [rsi]
+        ] {
+            let instruction = lift(bytes);
+            assert_eq!(instruction.status, LiftStatus::Exact);
+            let [
+                Effect::X86WideMultiply {
+                    multiplier: Value::Read { location },
+                    bits: width,
+                    signed: is_signed,
+                },
+            ] = instruction.effects.as_slice()
+            else {
+                panic!("unexpected effects: {:?}", instruction.effects);
+            };
+            assert_eq!(
+                (*width, *is_signed, location_bits(location)),
+                (bits, signed, bits)
+            );
+            if bits == 8 {
+                assert!(matches!(&**location, Location::Register { slice }
+                    if slice.root == "rax" && slice.low_bit == 8));
+            }
+            assert_eq!(
+                lift_for_schema(bytes, VECTOR_IR_SCHEMA_VERSION).status,
+                LiftStatus::Opaque
+            );
+        }
+    }
+
+    #[test]
+    fn only_near_x86_returns_have_the_standard_return_effect() {
+        for (bytes, stack_pop_bytes) in [(&[0xc3][..], 0), (&[0xc2, 0x20, 0x00][..], 32)] {
+            let instruction = lift(bytes);
+            assert_eq!(instruction.status, LiftStatus::Exact);
+            assert_eq!(instruction.effects, [Effect::Return { stack_pop_bytes }]);
+        }
+        for bytes in [&[0xcf][..], &[0x48, 0xcf], &[0xcb], &[0x48, 0x0f, 0x07]] {
+            let instruction = lift(bytes);
+            assert_eq!(instruction.status, LiftStatus::Opaque, "{bytes:02x?}");
+            assert!(matches!(
+                instruction.effects.as_slice(),
+                [Effect::Opaque { reason }] if reason == "non-near x86 return semantics are not modeled"
+            ));
+            assert_eq!(
+                lift_for_schema(bytes, BITFIELD_IR_SCHEMA_VERSION).effects,
+                [Effect::Return { stack_pop_bytes: 0 }],
+                "legacy profile at {bytes:02x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn displacement_only_x86_mov_keeps_segment_and_address_width() {
+        let cases: &[(&[u8], Option<&str>, u8, u64, bool)] = &[
+            (
+                &[0x64, 0x4c, 0x8b, 0x34, 0x25, 0xf8, 0xff, 0xff, 0xff],
+                Some("fs"),
+                64,
+                u64::MAX - 7,
+                false,
+            ),
+            (
+                &[0x64, 0x67, 0x4c, 0x8b, 0x34, 0x25, 0xf8, 0xff, 0xff, 0xff],
+                Some("fs"),
+                32,
+                0xffff_fff8,
+                false,
+            ),
+            (
+                &[0x65, 0x48, 0x89, 0x04, 0x25, 0xf0, 0xff, 0xff, 0xff],
+                Some("gs"),
+                64,
+                u64::MAX - 15,
+                true,
+            ),
+            (
+                &[0x48, 0xa1, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11],
+                None,
+                64,
+                0x1122_3344_5566_7788,
+                false,
+            ),
+        ];
+        for &(bytes, segment, width, absolute, store) in cases {
+            let instruction = lift(bytes);
+            assert_eq!(instruction.status, LiftStatus::Exact, "{bytes:02x?}");
+            let [
+                Effect::Write {
+                    destination,
+                    value: Value::Read { location },
+                    ..
+                },
+            ] = instruction.effects.as_slice()
+            else {
+                panic!("expected a single transfer, got {:?}", instruction.effects);
+            };
+            let memory = if store {
+                destination
+            } else {
+                location.as_ref()
+            };
+            let Location::Memory { address, bits: 64 } = memory else {
+                panic!("expected a 64-bit memory operand, got {memory:?}");
+            };
+            assert_eq!(address.segment.as_deref(), segment);
+            assert_eq!(address.address_bits, width);
+            assert_eq!(address.absolute, Some(absolute));
+            assert!(address.base.is_none() && address.index.is_none());
+            assert_eq!(
+                lift_for_schema(bytes, RETURN_IR_SCHEMA_VERSION).status,
+                LiftStatus::Opaque
+            );
+        }
+    }
+
+    #[test]
+    fn x86_divide_lifts_register_and_memory_operands_at_scalar_widths() {
+        let cases: &[(&[u8], u16, bool, &str, u8)] = &[
+            (&[0xf6, 0xf4], 8, false, "rax", 8),
+            (&[0x40, 0xf6, 0xfc], 8, true, "rsp", 0),
+            (&[0x66, 0xf7, 0xfa], 16, true, "rdx", 0),
+            (&[0xf7, 0xf0], 32, false, "rax", 0),
+            (&[0x49, 0xf7, 0xf8], 64, true, "r8", 0),
+        ];
+        for &(bytes, bits, signed, root, low_bit) in cases {
+            let ir = lift(bytes);
+            assert_eq!(ir.status, LiftStatus::Exact);
+            assert_eq!(
+                ir.effects,
+                [Effect::X86Divide {
+                    divisor: read(Location::Register {
+                        slice: RegisterSlice {
+                            root: root.into(),
+                            low_bit,
+                            bits: bits as u8,
+                        },
+                    }),
+                    bits,
+                    signed,
+                }],
+            );
+            assert_eq!(
+                lift_for_schema(bytes, LEGACY_IR_SCHEMA_VERSION).effects,
+                unsupported("instruction semantics are not implemented").1,
+            );
+        }
+
+        let ir = lift(&[0x64, 0x48, 0xf7, 0x7c, 0x48, 0x10]);
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            ir.effects.as_slice(),
+            [Effect::X86Divide { divisor: Value::Read { location }, bits: 64, signed: true }]
+                if matches!(location.as_ref(), Location::Memory { address, bits: 64 }
+                    if address.segment.as_deref() == Some("fs")
+                        && address.base.as_ref().is_some_and(|base| base.root == "rax")
+                        && address.index.as_ref().is_some_and(|index| index.root == "rcx")
+                        && address.scale == 2 && address.displacement == 16)
+        ));
+    }
+
+    #[test]
+    fn x86_dividend_sign_extension_writes_only_the_high_half() {
+        for (bytes, bits) in [
+            (&[0x66, 0x99][..], 16_u16),
+            (&[0x99], 32),
+            (&[0x48, 0x99], 64),
+        ] {
+            let ir = lift(bytes);
+            assert_eq!(ir.status, LiftStatus::Exact);
+            assert_eq!(
+                ir.effects,
+                [Effect::Write {
+                    destination: Location::Register {
+                        slice: RegisterSlice {
+                            root: "rdx".into(),
+                            low_bit: 0,
+                            bits: bits as u8
+                        },
+                    },
+                    zero_extend_upper: bits == 32,
+                    value: binary_constant(
+                        BinaryOp::ShiftArithmeticRight,
+                        read(Location::Register {
+                            slice: RegisterSlice {
+                                root: "rax".into(),
+                                low_bit: 0,
+                                bits: bits as u8
+                            },
+                        }),
+                        u64::from(bits - 1),
+                        bits,
+                    ),
+                }],
+            );
+            assert_eq!(
+                lift_for_schema(bytes, LEGACY_IR_SCHEMA_VERSION).effects,
+                unsupported("instruction semantics are not implemented").1,
+            );
+        }
+    }
+
+    #[test]
+    fn x86_endbranch_requires_canonical_endbr64_encoding() {
+        let bytes = [0xf3, 0x0f, 0x1e, 0xfa];
+        let ir = lift(&bytes);
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert_eq!(ir.effects, [Effect::X86Endbranch]);
+        let legacy = lift_for_schema(&bytes, LEGACY_IR_SCHEMA_VERSION);
+        assert_eq!(legacy.status, LiftStatus::Opaque);
+        assert_eq!(
+            legacy.effects,
+            unsupported("instruction semantics are not implemented").1,
+        );
+        for bytes in [
+            &[0x66, 0xf3, 0x0f, 0x1e, 0xfa][..],
+            &[0xf3, 0x0f, 0x1e, 0xfb],
+            &[0xf3, 0xa4],
+        ] {
+            let ir = lift_for_schema(bytes, PRE_CORE);
+            assert_eq!(ir.status, LiftStatus::Opaque);
+            assert_eq!(
+                ir.effects,
+                lift_for_schema(bytes, LEGACY_IR_SCHEMA_VERSION).effects
+            );
+        }
+        // The core schema still refuses the non-canonical markers, with an
+        // opaque effect bounded to no tracked state.
+        for bytes in [
+            &[0x66, 0xf3, 0x0f, 0x1e, 0xfa][..],
+            &[0xf3, 0x0f, 0x1e, 0xfb],
+        ] {
+            let ir = lift(bytes);
+            assert_eq!(ir.status, LiftStatus::Opaque);
+            assert!(matches!(
+                ir.effects.as_slice(),
+                [Effect::BoundedOpaque { registers, segment_bases, flags: false, memory: false, .. }]
+                    if registers.is_empty() && segment_bases.is_empty()
+            ));
+        }
+    }
+
+    #[test]
+    fn oversized_x86_bytes_preserve_encoding_diagnostics() {
+        for (suffix, expected) in [
+            ("90", "source byte length does not match instruction record"),
+            ("9g", "invalid source byte encoding"),
+        ] {
+            let record = InstructionRecord {
+                address: 0x1000,
+                size: 16,
+                bytes: "90".repeat(15) + suffix,
+                text: String::new(),
+                flow: String::new(),
+                successors: Vec::new(),
+                jump_table: None,
+                go_call: None,
+                thumb_it: None,
+                pe_import: None,
+                xbe_kernel_import: None,
+            };
+            let ir = lift_record(&record);
+            assert!(matches!(
+                ir.effects.as_slice(),
+                [Effect::Opaque { reason }] if reason == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn mov_eax_immediate_zero_extends_rax() {
+        let ir = lift(&[0xb8, 0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Write {
+                destination: Location::Register { slice: RegisterSlice { root, bits: 32, .. } },
+                value: Value::Constant { value: 0x12345678, bits: 32 },
+                zero_extend_upper: true,
+            } if root == "rax"
+        ));
+    }
+
+    #[test]
+    fn rip_relative_lea_keeps_absolute_target() {
+        let ir = lift(&[0x48, 0x8d, 0x05, 0x10, 0x00, 0x00, 0x00]);
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Write {
+                value: Value::Address { address, .. },
+                ..
+            } if address.absolute == Some(0x1017)
+        ));
+    }
+
+    #[test]
+    fn cmp_writes_flags_without_register_assignment() {
+        let ir = lift(&[0x48, 0x83, 0xf8, 0x05]); // cmp rax,5
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert_eq!(ir.effects.len(), 1);
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Flags {
+                op: BinaryOp::Subtract,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn setcc_writes_exactly_one_register_or_memory_byte() {
+        let cases = [
+            (
+                &[0x0f, 0x95, 0xc4][..], // setne ah
+                "ne",
+                Location::Register {
+                    slice: RegisterSlice {
+                        root: "rax".into(),
+                        low_bit: 8,
+                        bits: 8,
+                    },
+                },
+            ),
+            (
+                &[0x41, 0x0f, 0x9c, 0xc1][..], // setl r9b
+                "l",
+                Location::Register {
+                    slice: RegisterSlice {
+                        root: "r9".into(),
+                        low_bit: 0,
+                        bits: 8,
+                    },
+                },
+            ),
+            (
+                &[0x0f, 0x92, 0x05, 0x03, 0, 0, 0][..], // setb byte ptr [rip+3]
+                "b",
+                Location::Memory {
+                    address: EffectiveAddress::from(EffectiveAddressParts {
+                        segment: None,
+                        linear_bits: None,
+                        base: None,
+                        index: None,
+                        index_signed: false,
+                        scale: 1,
+                        displacement: 0,
+                        address_bits: 64,
+                        absolute: Some(0x100a),
+                    }),
+                    bits: 8,
+                },
+            ),
+        ];
+        for (bytes, condition, destination) in cases {
+            let ir = lift(bytes);
+            assert_eq!(ir.status, LiftStatus::Exact);
+            assert_eq!(
+                ir.effects,
+                vec![Effect::Write {
+                    destination,
+                    value: Value::Select {
+                        condition: SelectCondition::X86 {
+                            code: condition.into(),
+                        },
+                        when_true: Box::new(Value::Constant { value: 1, bits: 8 }),
+                        when_false: Box::new(Value::Constant { value: 0, bits: 8 }),
+                        bits: 8,
+                    },
+                    zero_extend_upper: false,
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn neg_uses_operand_width_and_borrows_only_for_a_nonzero_source() {
+        for (bytes, width, extend) in [
+            (&[0xf6, 0xdc][..], 8, false),        // neg ah
+            (&[0x66, 0xf7, 0x1f][..], 16, false), // neg word ptr [rdi]
+            (&[0xf7, 0xd8][..], 32, true),        // neg eax
+            (&[0x48, 0xf7, 0xd8][..], 64, false), // neg rax
+        ] {
+            let ir = lift(bytes);
+            assert_eq!(ir.status, LiftStatus::Exact);
+            assert!(matches!(
+                ir.effects.as_slice(),
+                [
+                    Effect::Write {
+                        destination,
+                        value: Value::Binary { op: BinaryOp::Subtract, left, right, bits },
+                        zero_extend_upper,
+                    },
+                    Effect::Flags {
+                        op: BinaryOp::Subtract,
+                        rule: FlagRule::X86Subtract,
+                        left: flag_left,
+                        right: flag_right,
+                        bits: flag_bits,
+                    },
+                ] if *bits == width && *flag_bits == width && *zero_extend_upper == extend
+                    && location_bits(destination) == width
+                    && **left == (Value::Constant { value: 0, bits: width })
+                    && **right == read(destination.clone())
+                    && left.as_ref() == flag_left && right.as_ref() == flag_right
+            ));
+        }
+    }
+
+    #[test]
+    fn not_uses_a_width_limited_mask_and_preserves_flags() {
+        for (bytes, width, mask, extend) in [
+            (&[0xf6, 0x17][..], 8, 0xff, false),        // not byte ptr [rdi]
+            (&[0xf7, 0xd0][..], 32, 0xffff_ffff, true), // not eax
+            (&[0x48, 0xf7, 0xd0][..], 64, u64::MAX, false), // not rax
+        ] {
+            let ir = lift(bytes);
+            assert_eq!(ir.status, LiftStatus::Exact);
+            assert!(matches!(
+                ir.effects.as_slice(),
+                [Effect::Write {
+                    destination,
+                    value: Value::Binary { op: BinaryOp::Xor, left, right, bits },
+                    zero_extend_upper,
+                }] if *bits == width && *zero_extend_upper == extend
+                    && location_bits(destination) == width
+                    && **left == read(destination.clone())
+                    && **right == (Value::Constant { value: mask, bits: width })
+            ));
+        }
+        for bytes in [
+            &[0xf0, 0xf6, 0x17][..], // lock not [rdi]
+            &[0xf0, 0xf6, 0x1f],     // lock neg [rdi]
+        ] {
+            assert_eq!(lift_for_schema(bytes, PRE_CORE).status, LiftStatus::Opaque);
+            // The core schema records the prefix and the unlocked semantics.
+            let locked = lift(bytes);
+            assert_eq!(locked.status, LiftStatus::Exact);
+            assert_eq!(locked.effects[0], Effect::X86Lock);
+            assert_eq!(locked.effects[1..], lift(&bytes[1..]).effects);
+        }
+    }
+
+    #[test]
+    fn imul_preserves_source_width_and_sets_signed_product_flags() {
+        let corpus = lift(&[0x69, 0xc7, 0x07, 0x08, 0x00, 0x00]); // imul eax,edi,2055
+        assert_eq!(corpus.status, LiftStatus::Exact);
+        assert!(matches!(
+            corpus.effects.as_slice(),
+            [
+                Effect::Write {
+                    value: Value::Binary { op: BinaryOp::Multiply, left, right, bits: 32 },
+                    zero_extend_upper: true,
+                    ..
+                },
+                Effect::Flags {
+                    op: BinaryOp::Multiply,
+                    rule: FlagRule::X86SignedMultiply,
+                    left: flag_left,
+                    right: flag_right,
+                    bits: 32,
+                },
+            ] if **left == *flag_left && **right == *flag_right
+                && matches!(left.as_ref(), Value::Read { location }
+                    if matches!(location.as_ref(), Location::Register { slice } if slice.root == "rdi"))
+                && **right == (Value::Constant { value: 2055, bits: 32 })
+        ));
+        let negative = lift(&[0x48, 0x6b, 0xc7, 0xff]); // imul rax,rdi,-1
+        assert!(matches!(
+            negative.effects.as_slice(),
+            [
+                Effect::Write {
+                    zero_extend_upper: false,
+                    ..
+                },
+                Effect::Flags {
+                    right: Value::Constant {
+                        value: u64::MAX,
+                        bits: 64
+                    },
+                    bits: 64,
+                    ..
+                },
+            ]
+        ));
+        // IR v11 kept the implicit RDX:RAX result opaque.
+        let implicit = lift_for_schema(&[0x48, 0xf7, 0xef], VECTOR_IR_SCHEMA_VERSION);
+        assert_eq!(implicit.status, LiftStatus::Opaque);
+    }
+
+    #[test]
+    fn cmov_selects_pre_instruction_inputs_and_zero_extends_even_when_false() {
+        let corpus = lift(&[0x0f, 0x43, 0xc7]); // cmovae eax,edi
+        assert_eq!(corpus.status, LiftStatus::Exact);
+        assert!(matches!(
+            corpus.effects.as_slice(),
+            [Effect::Write {
+                destination,
+                value: Value::Select {
+                    condition: SelectCondition::X86 { code },
+                    when_true,
+                    when_false,
+                    bits: 32,
+                },
+                zero_extend_upper: true,
+            }] if code == "ae" && **when_false == read(destination.clone())
+                && matches!(when_true.as_ref(), Value::Read { location }
+                    if matches!(location.as_ref(), Location::Register { slice } if slice.root == "rdi"))
+        ));
+        let memory = lift(&[0x66, 0x0f, 0x44, 0x07]); // cmove ax,word [rdi]
+        assert!(matches!(
+            memory.effects.as_slice(),
+            [Effect::Write {
+                value: Value::Select { when_true, bits: 16, .. },
+                zero_extend_upper: false,
+                ..
+            }] if matches!(when_true.as_ref(), Value::Read { location }
+                if matches!(location.as_ref(), Location::Memory { bits: 16, .. }))
+        ));
+        let ordinary = lift(&[0x0f, 0x44, 0x07]);
+        let ds_override = lift(&[0x3e, 0x0f, 0x44, 0x07]);
+        assert_eq!(ordinary.effects, ds_override.effects);
+        let fs_override = lift(&[0x64, 0x0f, 0x44, 0x07]);
+        assert!(matches!(
+            fs_override.effects.as_slice(),
+            [Effect::Write { value: Value::Select { when_true, .. }, .. }]
+                if matches!(when_true.as_ref(), Value::Read { location }
+                    if matches!(location.as_ref(), Location::Memory { address, .. }
+                        if address.segment.as_deref() == Some("fs")))
+        ));
+    }
+
+    #[test]
+    fn wide_immediate_count_preserves_flags_at_masked_zero() {
+        let ir = lift(&[0xc1, 0xe0, 0x20]); // shl eax,32
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            ir.effects.as_slice(),
+            [Effect::Write {
+                value: Value::Binary { op: BinaryOp::X86ShiftLeft, right, bits: 32, .. },
+                zero_extend_upper: true,
+                ..
+            }] if matches!(right.as_ref(), Value::Constant { value: 32, bits: 8 })
+        ));
+        let ir = lift(&[0x48, 0xc1, 0xe0, 0x20]); // shl rax,32
+        assert!(matches!(
+            ir.effects.as_slice(),
+            [
+                Effect::Write { .. },
+                Effect::Flags {
+                    rule: FlagRule::X86Shift,
+                    bits: 64,
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn bmi2_shift_reads_memory_and_full_width_count_without_writing_flags() {
+        let ir = lift(&[0xc4, 0xe2, 0xf9, 0xf7, 0x0e]); // shlx rcx,[rsi],rax
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            ir.effects.as_slice(),
+            [Effect::Write {
+                destination: Location::Register { slice: RegisterSlice { root, bits: 64, .. } },
+                value: Value::Binary { op: BinaryOp::X86ShiftLeft, left, right, bits: 64 },
+                zero_extend_upper: false,
+            }] if root == "rcx"
+                && matches!(left.as_ref(), Value::Read { location }
+                    if matches!(location.as_ref(), Location::Memory { bits: 64, .. }))
+                && matches!(right.as_ref(), Value::Read { location }
+                    if matches!(location.as_ref(), Location::Register { slice } if slice.root == "rax" && slice.bits == 64))
+        ));
+    }
+
+    #[test]
+    fn decrement_preserves_carry_and_rejects_locked_memory_forms() {
+        let ir = lift(&[0xfe, 0xcc]); // dec ah
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            ir.effects.as_slice(),
+            [
+                Effect::Write {
+                    destination: Location::Register { slice: RegisterSlice { root, low_bit: 8, bits: 8 } },
+                    zero_extend_upper: false,
+                    ..
+                },
+                Effect::Flags { op: BinaryOp::Subtract, rule: FlagRule::X86Decrement, bits: 8, .. },
+            ] if root == "rax"
+        ));
+        let locked = [0xf0, 0x48, 0xff, 0x08]; // lock dec qword [rax]
+        assert_eq!(
+            lift_for_schema(&locked, PRE_CORE).status,
+            LiftStatus::Opaque
+        );
+        let ir = lift(&locked);
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert_eq!(ir.effects[0], Effect::X86Lock);
+        assert_eq!(ir.effects[1..], lift(&locked[1..]).effects);
+    }
+
+    #[test]
+    fn variable_count_memory_shift_remains_opaque() {
+        assert_eq!(lift(&[0xd3, 0x20]).status, LiftStatus::Opaque); // shl dword [rax],cl
+    }
+
+    #[test]
+    fn segment_push_is_opaque() {
+        let ir = lift_for_schema(&[0x0f, 0xa0], PRE_CORE); // push fs
+        assert_eq!(ir.status, LiftStatus::Opaque);
+        assert!(matches!(&ir.effects[0], Effect::Opaque { .. }));
+        // The core schema keeps it opaque but bounds what it can write.
+        let ir = lift(&[0x0f, 0xa0]);
+        assert_eq!(ir.status, LiftStatus::Opaque);
+        assert!(matches!(
+            ir.effects.as_slice(),
+            [Effect::BoundedOpaque { registers, segment_bases, flags: false, memory: true, .. }]
+                if registers.as_slice() == ["rsp"] && segment_bases.is_empty()
+        ));
+    }
+
+    #[test]
+    fn push_rsp_stores_the_original_pointer_below_the_stack_top() {
+        let ir = lift(&[0x54]);
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert_eq!(ir.effects.len(), 2);
+        let rsp = Location::Register {
+            slice: stack_pointer(),
+        };
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Write { destination, value, zero_extend_upper: false }
+                if destination == &stack_memory(64, -8) && value == &read(rsp.clone())
+        ));
+        assert!(matches!(
+            &ir.effects[1],
+            Effect::Write { destination, value, zero_extend_upper: false }
+                if destination == &rsp && value == &binary_constant(BinaryOp::Subtract, read(rsp.clone()), 8, 64)
+        ));
+    }
+
+    #[test]
+    fn push_imm8_sign_extends_to_the_stack_operand_width() {
+        for (bytes, bits, value) in [
+            (&[0x6a, 0xff][..], 64, u64::MAX),
+            (&[0x66, 0x6a, 0xff][..], 16, u64::from(u16::MAX)),
+        ] {
+            let ir = lift(bytes);
+            assert_eq!(ir.status, LiftStatus::Exact);
+            assert!(matches!(
+                &ir.effects[0],
+                Effect::Write { destination, value: literal, .. }
+                    if destination == &stack_memory(bits, -i64::from(bits / 8))
+                        && literal == &Value::Constant { value, bits }
+            ));
+        }
+    }
+
+    #[test]
+    fn pop_memory_uses_post_increment_base_and_old_stack_value() {
+        let ir = lift(&[0x67, 0x8f, 0x44, 0x24, 0x10]); // pop qword [esp+0x10]
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            &ir.effects[1],
+            Effect::Write {
+                destination: Location::Memory { address, bits: 64 },
+                value,
+                ..
+            } if matches!(
+                &**address,
+                EffectiveAddressParts {
+                    base: Some(RegisterSlice { root, bits: 32, .. }),
+                    displacement: 0x18,
+                    address_bits: 32,
+                    ..
+                } if root == "rsp"
+            ) && value == &read(stack_memory(64, 0))
+        ));
+    }
+
+    #[test]
+    fn pop_rsp_replaces_the_entire_stack_pointer() {
+        let ir = lift(&[0x5c]);
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert_eq!(ir.effects.len(), 1);
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Write { destination: Location::Register { slice }, value, .. }
+                if slice == &stack_pointer() && value == &read(stack_memory(64, 0))
+        ));
+        assert_eq!(lift(&[0x66, 0x5c]).status, LiftStatus::Opaque); // pop sp
+    }
+
+    #[test]
+    fn movzx_keeps_the_high_byte_source_and_clears_the_destination_upper_half() {
+        let ir = lift(&[0x0f, 0xb6, 0xcc]); // movzx ecx,ah
+        assert_eq!(ir.status, LiftStatus::Exact);
+        let source = Location::Register {
+            slice: RegisterSlice {
+                root: "rax".into(),
+                low_bit: 8,
+                bits: 8,
+            },
+        };
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Write {
+                destination: Location::Register { slice: RegisterSlice { root, bits: 32, .. } },
+                value,
+                zero_extend_upper: true,
+            } if root == "rcx" && value == &binary_constant(BinaryOp::And, read(source), 0xff, 32)
+        ));
+    }
+
+    #[test]
+    fn movsxd_reads_a_dword_and_extends_its_sign_at_destination_width() {
+        let ir = lift(&[0x48, 0x63, 0x00]); // movsxd rax,dword [rax]
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Write {
+                destination: Location::Register { slice: RegisterSlice { root, bits: 64, .. } },
+                value: Value::Binary { op: BinaryOp::Subtract, left, right, bits: 64 },
+                zero_extend_upper: false,
+            } if root == "rax"
+                && matches!(right.as_ref(), Value::Constant { value: 0x80000000, bits: 64 })
+                && matches!(left.as_ref(), Value::Binary { op: BinaryOp::Xor, left, right, bits: 64 }
+                    if matches!(right.as_ref(), Value::Constant { value: 0x80000000, bits: 64 })
+                        && matches!(left.as_ref(), Value::Read { location }
+                            if matches!(location.as_ref(), Location::Memory { bits: 32, .. })))
+        ));
+    }
+
+    #[test]
+    fn high_byte_register_write_preserves_other_bits() {
+        let ir = lift(&[0xb4, 0x12]); // mov ah,0x12
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Write {
+                destination: Location::Register { slice: RegisterSlice { root, low_bit: 8, bits: 8 } },
+                zero_extend_upper: false,
+                ..
+            } if root == "rax"
+        ));
+    }
+
+    #[test]
+    fn memory_store_keeps_address_and_source_register() {
+        let ir = lift(&[0x48, 0x89, 0x58, 0x08]); // mov [rax+8],rbx
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Write {
+                destination: Location::Memory { address, bits: 64 },
+                value: Value::Read { location },
+                ..
+            } if matches!(
+                &**address,
+                EffectiveAddressParts { base: Some(RegisterSlice { root, .. }), displacement: 8, address_bits: 64, .. }
+                    if root == "rax"
+            ) && matches!(location.as_ref(), Location::Register { slice: RegisterSlice { root, .. } } if root == "rbx")
+        ));
+    }
+
+    #[test]
+    fn sign_extended_immediate_is_preserved() {
+        let ir = lift(&[0x48, 0x83, 0xc0, 0xff]); // add rax,-1
+        assert_eq!(ir.status, LiftStatus::Exact);
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Write { value: Value::Binary { right, .. }, .. }
+                if matches!(right.as_ref(), Value::Constant { value: u64::MAX, bits: 64 })
+        ));
+    }
+
+    #[test]
+    fn direct_call_retains_target_and_unknown_side_effects() {
+        let ir = lift(&[0xe8, 0, 0, 0, 0]);
+        assert_eq!(ir.status, LiftStatus::Partial);
+        assert!(matches!(
+            &ir.effects[0],
+            Effect::Call {
+                target: ControlTarget::Direct { address: 0x1005 }
+            }
+        ));
+        assert!(matches!(&ir.effects[1], Effect::Opaque { .. }));
+    }
+
+    #[test]
+    fn inferred_abi_leaves_call_to_next_instruction_unmodeled() {
+        let mut get_pc = lift(&[0xe8, 0, 0, 0, 0]);
+        summarize_call(
+            &mut get_pc,
+            CallConvention::SysvAmd64,
+            None,
+            IR_SCHEMA_VERSION,
+        );
+        assert!(matches!(
+            get_pc.effects.as_slice(),
+            [Effect::Call { .. }, Effect::Opaque { .. }]
+        ));
+
+        let mut call = lift(&[0xe8, 5, 0, 0, 0]);
+        summarize_call(
+            &mut call,
+            CallConvention::MicrosoftX64,
+            None,
+            IR_SCHEMA_VERSION,
+        );
+        assert_eq!(call.status, LiftStatus::Partial);
+        assert_eq!(
+            call.effects,
+            [Effect::AbiCall {
+                target: ControlTarget::Direct { address: 0x100a },
+                convention: CallConvention::MicrosoftX64,
+                link_address: None,
+                go_evidence: None,
+            }]
+        );
+    }
+
+    /// From the native schema, runtime table rows decide a Go call's
+    /// convention; the legacy schemas keep `go_unresolved`.
+    #[test]
+    fn go_abi_evidence_decides_conventions_in_the_native_schema() {
+        use crate::analysis::{GoAbiEvidence, GoFunctionRow};
+        use crate::go_pclntab::GoPclnLayout;
+        let row = |address: u64| GoFunctionRow {
+            address,
+            table_entry_file_offset: 0,
+            function_id: 0,
+            function_id_file_offset: 0,
+            function_flags: 0,
+            function_flags_file_offset: 0,
+            name: None,
+        };
+        let evidence = |abi: GoAbiEvidence| GoCallEvidence {
+            layout: GoPclnLayout::Go120,
+            caller_entry: 0x1000,
+            caller_table_entry_file_offset: 0,
+            callee: None,
+            stack_callee: None,
+            abi: Some(Box::new(abi)),
+        };
+        // call 0x100a (e8 05 00 00 00 at 0x1000).
+        let target = Some(row(0x100a));
+        let cases = [
+            (
+                GoAbiEvidence {
+                    morestack_callee: target.clone(),
+                    ..GoAbiEvidence::default()
+                },
+                CallConvention::GoMorestackAmd64,
+            ),
+            (
+                GoAbiEvidence {
+                    write_barrier_callee: target.clone(),
+                    ..GoAbiEvidence::default()
+                },
+                CallConvention::GoWriteBarrierAmd64,
+            ),
+            (
+                GoAbiEvidence {
+                    compiled_callee: target.clone(),
+                    compiled_caller: Some(row(0x1000)),
+                    ..GoAbiEvidence::default()
+                },
+                CallConvention::GoInternalAmd64,
+            ),
+            (
+                // A compiled callee row without the compiled caller row
+                // that makes the call `ABIInternal` decides nothing.
+                GoAbiEvidence {
+                    compiled_callee: target.clone(),
+                    ..GoAbiEvidence::default()
+                },
+                CallConvention::GoUnresolved,
+            ),
+            (
+                GoAbiEvidence {
+                    abi_internal_assembly_callee: target.clone(),
+                    ..GoAbiEvidence::default()
+                },
+                CallConvention::GoInternalAmd64,
+            ),
+            (
+                // A row for another address decides nothing.
+                GoAbiEvidence {
+                    compiled_callee: Some(row(0x2000)),
+                    ..GoAbiEvidence::default()
+                },
+                CallConvention::GoUnresolved,
+            ),
+            (
+                // A compiled caller decides indirect calls only.
+                GoAbiEvidence {
+                    compiled_caller: Some(row(0x1000)),
+                    ..GoAbiEvidence::default()
+                },
+                CallConvention::GoUnresolved,
+            ),
+        ];
+        let convention = |bytes: &[u8], go: &GoCallEvidence, schema: u32| {
+            let mut call = lift(bytes);
+            summarize_call(&mut call, CallConvention::SysvAmd64, Some(go), schema);
+            match call.effects.as_slice() {
+                [Effect::AbiCall { convention, .. }] => *convention,
+                other => panic!("not summarized: {other:?}"),
+            }
+        };
+        for (abi, expected) in cases {
+            let go = evidence(abi);
+            let direct = [0xe8, 5, 0, 0, 0];
+            assert_eq!(
+                convention(&direct, &go, NATIVE_COVERAGE_IR_SCHEMA_VERSION),
+                expected
+            );
+            assert_eq!(
+                convention(&direct, &go, X86_CORE_IR_SCHEMA_VERSION),
+                CallConvention::GoUnresolved
+            );
+        }
+        // call rax from a compiled Go caller.
+        let go = evidence(GoAbiEvidence {
+            compiled_caller: Some(row(0x1000)),
+            ..GoAbiEvidence::default()
+        });
+        assert_eq!(
+            convention(&[0xff, 0xd0], &go, NATIVE_COVERAGE_IR_SCHEMA_VERSION),
+            CallConvention::GoInternalAmd64
+        );
+    }
+
+    /// The register contracts the Go runtime documents for its stack growth
+    /// entry (`gogo` restores SP, BP/R29, LR on arm64 from the R3 copy, the
+    /// closure context and g) and for `gcWriteBarrier` (result in R11 on
+    /// amd64, in R25 on arm64 with R27 clobbered; no other general register
+    /// changes).
+    #[test]
+    fn go_runtime_call_contracts_preserve_their_documented_registers() {
+        let arm_barrier = CallConvention::GoWriteBarrierArm64;
+        for number in 0..=29 {
+            let root = format!("x{number}");
+            assert_eq!(
+                arm_barrier.preserves_register(&root),
+                number != 25 && number != 27,
+                "{root}"
+            );
+        }
+        for root in ["x30", "v0", "nzcv", "x31", "x255"] {
+            assert!(!arm_barrier.preserves_register(root), "{root}");
+        }
+        assert!(arm_barrier.preserves_register("sp"));
+        let amd_barrier = CallConvention::GoWriteBarrierAmd64;
+        for root in [
+            "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r15",
+        ] {
+            assert!(amd_barrier.preserves_register(root), "{root}");
+        }
+        for root in ["r11", "xmm0", "flags"] {
+            assert!(!amd_barrier.preserves_register(root), "{root}");
+        }
+        let arm_grow = CallConvention::GoMorestackArm64;
+        for root in ["sp", "x26", "x28", "x29", "x30"] {
+            assert!(arm_grow.preserves_register(root), "{root}");
+        }
+        for root in ["x0", "x3", "x16", "x25", "v0"] {
+            assert!(!arm_grow.preserves_register(root), "{root}");
+        }
+        let amd_grow = CallConvention::GoMorestackAmd64;
+        for root in ["rsp", "rbp", "rdx", "r14"] {
+            assert!(amd_grow.preserves_register(root), "{root}");
+        }
+        for root in ["rax", "rbx", "rcx", "r11"] {
+            assert!(!amd_grow.preserves_register(root), "{root}");
+        }
+    }
+
+    #[test]
+    fn x86_64_lift_coverage_counts_each_mnemonic_by_status() {
+        use crate::analysis::{Block, Limits};
+
+        let record = |address: u64, bytes: &[u8]| InstructionRecord {
+            address,
+            size: bytes.len() as u32,
+            bytes: bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+            text: String::new(),
+            flow: String::new(),
+            successors: Vec::new(),
+            jump_table: None,
+            go_call: None,
+            thumb_it: None,
+            pe_import: None,
+            xbe_kernel_import: None,
+        };
+        let graph = |architecture: &str| FunctionGraph {
+            schema_version: 1,
+            exception_cleanup: None,
+            stage: "test".to_owned(),
+            format: "test".to_owned(),
+            architecture: architecture.to_owned(),
+            arm_mode: None,
+            entry: 0x1000,
+            limits: Limits {
+                max_instructions: 100,
+                max_blocks: 10,
+            },
+            status: AnalysisStatus::Complete,
+            boundary_confidence: BoundaryConfidence::Unknown,
+            instruction_count: 8,
+            blocks: vec![Block {
+                start: 0x1000,
+                instructions: vec![
+                    record(0x1000, &[0x11, 0xd8]),       // adc eax, ebx
+                    record(0x1002, &[0x11, 0xd8]),       // adc eax, ebx
+                    record(0x1004, &[0xd9, 0xe8]),       // fld1
+                    record(0x1006, &[0xe8, 0, 1, 0, 0]), // call
+                    record(0x100b, &[0x66, 0xc9]),       // leave with a 16-bit operand
+                    record(0x100d, &[0xc9]),             // leave
+                    record(0x100e, &[0xc3, 0x90]),       // two instructions in one record
+                    record(0x1010, &[0xc3]),             // ret
+                ],
+                successors: Vec::new(),
+            }],
+            call_targets: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let row = |mnemonic: &str, exact, partial, opaque| MnemonicLiftCoverage {
+            mnemonic: mnemonic.to_owned(),
+            exact,
+            partial,
+            opaque,
+        };
+        let ir = lift_function(&graph("x86_64"));
+        assert_eq!(
+            ir.lift_coverage,
+            [
+                row("(undecoded)", 0, 0, 1),
+                row("adc", 2, 0, 0),
+                row("call", 0, 1, 0),
+                row("fld1", 0, 0, 1),
+                row("leave", 1, 0, 1),
+                row("ret", 1, 0, 0),
+            ]
+        );
+        let total = |count: fn(&MnemonicLiftCoverage) -> usize| -> usize {
+            ir.lift_coverage.iter().map(count).sum()
+        };
+        assert_eq!(
+            (
+                total(|row| row.exact),
+                total(|row| row.partial),
+                total(|row| row.opaque)
+            ),
+            (ir.exact_count, ir.partial_count, ir.opaque_count)
+        );
+        assert_eq!(
+            (ir.exact_count, ir.partial_count, ir.opaque_count),
+            (4, 1, 3)
+        );
+        let merged = merge_lift_coverage(ir.lift_coverage.iter().chain(&ir.lift_coverage));
+        assert_eq!(merged[4], row("leave", 2, 0, 2));
+        assert_eq!(merged.len(), 6);
+        // The counts survive serialization and are absent from older schemas,
+        // whose stored bytes must not change.
+        let json = serde_json::to_string(&ir).unwrap();
+        let restored: FunctionIr = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.lift_coverage, ir.lift_coverage);
+        let older = lift_function_for_schema(&graph("x86_64"), PRE_CORE);
+        assert!(older.lift_coverage.is_empty());
+        assert!(
+            !serde_json::to_string(&older)
+                .unwrap()
+                .contains("lift_coverage")
+        );
+        assert!(lift_function(&graph("i386")).lift_coverage.is_empty());
+    }
+    /// P2-L1: a record whose hexadecimal text holds more bytes than an
+    /// instruction can have is refused, so no caller slices past its buffer.
+    #[test]
+    fn hex_longer_than_the_buffer_is_refused() {
+        // decode_hex_into reports the full length so the lifters can tell
+        // an oversized instruction from bad hex; the scans must check it.
+        let mut bytes = [0; 15];
+        assert_eq!(decode_hex_into(&"90".repeat(16), &mut bytes), Some(16));
+        let mut record = InstructionRecord {
+            address: 0x1000,
+            size: 16,
+            bytes: format!("660f5ac1{}", "90".repeat(12)),
+            text: String::new(),
+            flow: "next".to_owned(),
+            successors: vec![0x1010],
+            thumb_it: None,
+            jump_table: None,
+            go_call: None,
+            pe_import: None,
+            xbe_kernel_import: None,
+        };
+        let graph = |record: &InstructionRecord| FunctionGraph {
+            schema_version: 1,
+            stage: String::new(),
+            format: "pe".to_owned(),
+            architecture: "x86_64".to_owned(),
+            arm_mode: None,
+            entry: 0x1000,
+            limits: crate::analysis::Limits {
+                max_instructions: 16,
+                max_blocks: 4,
+            },
+            status: crate::analysis::AnalysisStatus::Partial,
+            boundary_confidence: crate::analysis::BoundaryConfidence::Verified,
+            instruction_count: 1,
+            blocks: vec![crate::analysis::Block {
+                start: 0x1000,
+                instructions: vec![record.clone()],
+                successors: record.successors.clone(),
+            }],
+            exception_cleanup: None,
+            call_targets: Vec::new(),
+            warnings: Vec::new(),
+        };
+        // Neither scan indexes its 15-byte buffer with the stated length.
+        assert!(!graph_has_x86_packed_convert(&graph(&record)));
+        assert!(!graph_has_x86_xmm_argument_write(&graph(&record)));
+        record.bytes = format!("c4e37916c0{}", "90".repeat(11));
+        assert!(!graph_has_x86_vex_extract(&graph(&record)));
+    }
+}
+
+#[cfg(test)]
+mod oversized_record_tests {
+    use super::*;
+    use crate::analysis::{AnalysisStatus, Block, BoundaryConfidence, Limits};
+
+    /// A PE32+ x86-64 graph of one record with `bytes` (hex).
+    fn graph(bytes: &str) -> FunctionGraph {
+        FunctionGraph {
+            schema_version: 2,
+            exception_cleanup: None,
+            stage: "reachable_disassembly".to_owned(),
+            format: "pe".to_owned(),
+            architecture: "x86_64".to_owned(),
+            arm_mode: None,
+            entry: 0x1000,
+            limits: Limits {
+                max_instructions: 8,
+                max_blocks: 8,
+            },
+            status: AnalysisStatus::Complete,
+            boundary_confidence: BoundaryConfidence::Unknown,
+            instruction_count: 1,
+            blocks: vec![Block {
+                start: 0x1000,
+                instructions: vec![InstructionRecord {
+                    address: 0x1000,
+                    size: (bytes.len() / 2) as u32,
+                    bytes: bytes.to_owned(),
+                    text: String::new(),
+                    flow: "next".to_owned(),
+                    successors: vec![0x1000 + bytes.len() as u64 / 2],
+                    jump_table: None,
+                    go_call: None,
+                    thumb_it: None,
+                    pe_import: None,
+                    xbe_kernel_import: None,
+                }],
+                successors: Vec::new(),
+            }],
+            call_targets: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_stored_record_longer_than_an_instruction_selects_nothing() {
+        // Finding 2-L1: sixteen bytes in a record of a stored or tampered
+        // graph indexed a fifteen-byte buffer by sixteen and panicked.
+        // `cvtps2pd xmm0, xmm1` (0f 5a c1) padded to sixteen bytes.
+        let long = format!("0f5ac1{}", "90".repeat(13));
+        assert_eq!(long.len(), 32);
+        assert!(!graph_has_x86_packed_convert(&graph(&long)));
+        assert!(!graph_has_x86_xmm_argument_write(&graph(&long)));
+        // The instruction itself still selects both.
+        assert!(graph_has_x86_packed_convert(&graph("0f5ac1")));
+        assert!(graph_has_x86_xmm_argument_write(&graph("0f5ac1")));
+    }
+}
