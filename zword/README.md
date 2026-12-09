@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/zword-banner.png" alt="Zword" width="560">
+  <img src="https://raw.githubusercontent.com/sai2fast/zword/main/docs/assets/zword-banner.png" alt="Zword" width="560">
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ It ships as two binaries with no runtime to install: `zword` for the terminal an
 ## Benchmarks
 
 <p align="center">
-  <img src="docs/assets/zword-vs-ghidra.png" alt="Zword vs Borer 0.3 vs Ghidra 12.2, decompiling every function in eight binaries: Zword is 39 times faster than Ghidra and 5.4 times faster than Borer, with 41 times less memory than Ghidra and 4.9 times less than Borer" width="900">
+  <img src="https://raw.githubusercontent.com/sai2fast/zword/main/docs/assets/zword-vs-ghidra.png" alt="Zword vs Borer 0.3 vs Ghidra 12.2, decompiling every function in eight binaries: Zword is 39 times faster than Ghidra and 5.4 times faster than Borer, with 41 times less memory than Ghidra and 4.9 times less than Borer" width="900">
 </p>
 
 The task was to analyse each binary and decompile every function in it. Across eight real binaries, Zword finished all of them in **61 seconds**. Ghidra 12.2, in its fastest headless configuration, took **40 minutes**. Zword never needed more than 57 MB of memory; Ghidra peaked at 2.9 GB. Both ran on the same machine, sandboxed and pinned to one CPU core. The full table is in [benchmarks/results/ghidra-compare-3](benchmarks/results/ghidra-compare-3/summary.md).
@@ -56,7 +56,7 @@ The other open-source decompilers are slower still. Decompiling every function t
 ### Zword vs Borer vs Ghidra
 
 <p align="center">
-  <img src="docs/assets/zword-borer-ghidra.png" alt="Zword vs Borer 0.3 vs Ghidra 12.2 on eight binaries: wall time 61 s, 5 min and 39 min; peak memory 56 MB, 383 MB and 2.9 GB; first answer 90 ms, 363 ms and 6.3 s; 1,203, 918 and 974 decompiled functions that run correctly out of 1,600; 47, 47 and 37 agent questions answered correctly out of 47" width="900">
+  <img src="https://raw.githubusercontent.com/sai2fast/zword/main/docs/assets/zword-borer-ghidra.png" alt="Zword vs Borer 0.3 vs Ghidra 12.2 on eight binaries: wall time 61 s, 5 min and 39 min; peak memory 56 MB, 383 MB and 2.9 GB; first answer 90 ms, 363 ms and 6.3 s; 1,203, 918 and 974 decompiled functions that run correctly out of 1,600; 47, 47 and 37 agent questions answered correctly out of 47" width="900">
 </p>
 
 Same eight binaries, same machine, same sandbox, one core each. Zword decompiles every function **5.4 times faster than Borer and 39 times faster than Ghidra**, with **a fifth of Borer's memory and a fortieth of Ghidra's**. It also produces more correct code: when decompiled functions are recompiled and run against the original machine code, 1,203 of 1,600 of Zword's agree on every input, against Ghidra's 974 and Borer's 918. On the agent questions (find a function, follow cross-references, decompile), Zword answers all 47 correctly, each in a single call.

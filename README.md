@@ -50,4 +50,4 @@ zword sweep-export ./app --output app.tsv     # 全二进制反编译导出
 ## 没放进来的东西
 
 - `target/`（编译输出）、`vendor/`（234 个依赖，用 `build/fetch-vendor.py` 重新拉）、`benchmarks/`（82 MB 测试数据）。
-- 二进制文件推不进 git：`docs/assets/` 的 4 张图、`fuzz-local/findings/` 的崩溃样本、`tests/fixtures/` 的二进制测试固件都没进来，需要跑完整测试的话去上游仓库取。
+- 二进制文件推不进 git：`docs/assets/` 的 4 张图、`fuzz-local/findings/` 的崩溃样本、`tests/fixtures/` 的二进制测试固件都没进来（zword/README.md 里的图已改成指向上游地址，正常显示）；需要跑完整测试的话去上游仓库取。
