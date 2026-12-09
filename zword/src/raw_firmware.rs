@@ -1,0 +1,1010 @@
+//! Raw Apple firmware: loading (IM4P unwrap, decompression, user-keyed
+//! decryption), inspection, and analysis views.
+//!
+//! A raw firmware view is a small store object (`ZWRFV001` + JSON) naming a
+//! parent snapshot, an architecture, an entry and segments that map ranges
+//! of the parent at a load address. The load address is inferred (with
+//! evidence), user supplied, or declared by an embedded Mach-O. Opening the
+//! view yields an ordinary [`Image`](crate::image::Image), so discovery,
+//! decompilation, cross references, callers and sweeps work on it.
+
+use std::{
+    fs::File,
+    io::{Cursor, Read},
+    path::Path,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    devicetree,
+    firmware_base::RawArch,
+    iboot, iboot_symbols, img4,
+    img4_crypt::{self, DecryptOutcome},
+    img4_decode::{self, DecodeOutcome},
+    native_view,
+    secret::SecretText,
+    sep, store, trustcache,
+};
+
+const MAGIC: &[u8; 8] = b"ZWRFV001";
+const MAX_VIEW_BYTES: u64 = 64 * 1024;
+const MAX_VIEW_SEGMENTS: usize = 64;
+/// Largest firmware input read into memory.
+pub const MAX_FIRMWARE_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewSegment {
+    pub name: String,
+    pub address: u64,
+    /// Absolute offset in the parent snapshot.
+    pub file_offset: u64,
+    pub file_size: u64,
+    pub memory_size: u64,
+    pub executable: bool,
+    pub writable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawFirmwareView {
+    pub version: u32,
+    pub parent_binary_id: String,
+    pub label: String,
+    pub architecture: String,
+    pub entry: Option<u64>,
+    pub base: Option<u64>,
+    /// `inferred`, `user_supplied`, or `declared` (embedded Mach-O).
+    pub base_state: String,
+    pub base_confidence: String,
+    /// `inferred_layout` or `declared`.
+    pub layout_state: String,
+    pub segments: Vec<ViewSegment>,
+}
+
+pub fn has_view_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC)
+}
+
+/// Read and validate a view descriptor whose 8-byte magic was consumed.
+pub(crate) fn read_view_body(file: &mut File) -> Result<RawFirmwareView> {
+    let length = file.metadata()?.len();
+    ensure!(
+        (8..=MAX_VIEW_BYTES).contains(&length),
+        "invalid raw firmware view size"
+    );
+    let mut body = Vec::new();
+    file.take(MAX_VIEW_BYTES).read_to_end(&mut body)?;
+    let view: RawFirmwareView =
+        serde_json::from_slice(&body).context("decoding raw firmware view")?;
+    validate_view(&view)?;
+    Ok(view)
+}
+
+fn validate_view(view: &RawFirmwareView) -> Result<()> {
+    ensure!(view.version == 1, "unsupported raw firmware view version");
+    store::validate_binary_id(&view.parent_binary_id)?;
+    ensure!(
+        view.parent_binary_id
+            .bytes()
+            .all(|byte| !byte.is_ascii_uppercase()),
+        "noncanonical raw firmware view digest"
+    );
+    ensure!(
+        matches!(view.architecture.as_str(), "aarch64" | "arm"),
+        "raw firmware view architecture must be aarch64 or arm"
+    );
+    ensure!(
+        !view.segments.is_empty() && view.segments.len() <= MAX_VIEW_SEGMENTS,
+        "raw firmware view needs 1..={MAX_VIEW_SEGMENTS} segments"
+    );
+    for segment in &view.segments {
+        ensure!(
+            segment.file_size <= segment.memory_size
+                && segment.address.checked_add(segment.memory_size).is_some()
+                && segment.file_offset.checked_add(segment.file_size).is_some(),
+            "raw firmware view segment {} has an invalid range",
+            segment.name
+        );
+        if view.architecture == "arm" {
+            ensure!(
+                segment.address.saturating_add(segment.memory_size) <= 1 << 32,
+                "ARM32 raw firmware segment exceeds the 32-bit address space"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn encode_view(view: &RawFirmwareView) -> Result<Vec<u8>> {
+    let mut encoded = MAGIC.to_vec();
+    encoded.extend(serde_json::to_vec(view)?);
+    ensure!(
+        encoded.len() as u64 <= MAX_VIEW_BYTES,
+        "raw firmware view exceeds {MAX_VIEW_BYTES} bytes"
+    );
+    Ok(encoded)
+}
+
+/// Read a whole input file, bounded.
+pub fn read_input(path: &Path) -> Result<Vec<u8>> {
+    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let length = file.metadata()?.len();
+    ensure!(
+        length <= MAX_FIRMWARE_BYTES,
+        "firmware input is {length} bytes; the in-memory limit is {MAX_FIRMWARE_BYTES}"
+    );
+    let mut bytes = Vec::with_capacity(length as usize);
+    file.take(MAX_FIRMWARE_BYTES).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// An in-memory expansion may produce at most this many bytes plus
+/// [`IN_MEMORY_EXPANSION_RATIO`] times the compressed payload, and never
+/// more than [`MAX_FIRMWARE_BYTES`]. A few-KiB stream that declares hundreds
+/// of MiB is refused before anything is allocated; real firmware (iBoot,
+/// SEP, kernelcaches) expands well below this ratio. Larger payloads are
+/// materialized to the store as a stream instead (`artifact` decode).
+pub const IN_MEMORY_EXPANSION_ALLOWANCE: u64 = 64 * 1024 * 1024;
+pub const IN_MEMORY_EXPANSION_RATIO: u64 = 32;
+
+/// The largest in-memory expansion of a `compressed`-byte payload.
+pub fn in_memory_output_limit(compressed: u64) -> u64 {
+    IN_MEMORY_EXPANSION_RATIO
+        .saturating_mul(compressed)
+        .saturating_add(IN_MEMORY_EXPANSION_ALLOWANCE)
+        .min(MAX_FIRMWARE_BYTES)
+}
+
+/// The plaintext an analysis works on, and how it was obtained.
+pub struct Loaded {
+    pub bytes: Vec<u8>,
+    /// Offset of `bytes` in the input when they are a verbatim range of it.
+    pub verbatim_offset: Option<u64>,
+    pub origin: Value,
+    /// Set when `bytes` were decrypted or expanded: they are derived, not
+    /// observed, and are published only with this record.
+    pub provenance: Option<native_view::DerivedProvenance>,
+}
+
+impl Loaded {
+    /// Publish derived bytes with their provenance; the record (also kept in
+    /// `self.provenance` for the reply) names the parent snapshot when known.
+    pub fn publish_derived(
+        &mut self,
+        root: &Path,
+        parent_binary_id: Option<&str>,
+    ) -> Result<store::Snapshot> {
+        let provenance = self
+            .provenance
+            .as_mut()
+            .context("verbatim payload bytes are observed, not derived")?;
+        provenance.parent_binary_id = parent_binary_id.map(str::to_ascii_lowercase);
+        native_view::publish_derived(root, &self.bytes, provenance)
+    }
+}
+
+fn derived(
+    container: &str,
+    transform: &str,
+    key_source: &str,
+    algorithm: String,
+    validated: bool,
+    validation: &str,
+    warnings: &[&str],
+) -> native_view::DerivedProvenance {
+    native_view::DerivedProvenance {
+        version: 1,
+        observation: "derived".to_owned(),
+        parent_binary_id: None,
+        container: container.to_owned(),
+        transform: transform.to_owned(),
+        key_source: key_source.to_owned(),
+        algorithm,
+        validated,
+        validation: validation.to_owned(),
+        warnings: warnings.iter().map(|&warning| warning.to_owned()).collect(),
+    }
+}
+
+fn codec_name(decoded: &img4_decode::DecodedPayload) -> &'static str {
+    match decoded.codec {
+        crate::img4::Img4CompressionSignature::Complzss => "complzss",
+        crate::img4::Img4CompressionSignature::Lzfse => "lzfse",
+    }
+}
+
+fn decode_validation(decoded: &img4_decode::DecodedPayload) -> &'static str {
+    if decoded.adler32.is_some() {
+        "complzss Adler-32 and expanded length matched"
+    } else {
+        "LZFSE stream consumed exactly and expanded length matched the DER metadata (LZFSE has no checksum)"
+    }
+}
+
+/// Keep `bytes[start..start + length]` in the same allocation: no copy of
+/// a payload that may be hundreds of MiB.
+fn keep_range(mut bytes: Vec<u8>, start: usize, length: usize) -> Vec<u8> {
+    bytes.truncate(start + length);
+    bytes.drain(..start);
+    bytes
+}
+
+pub enum LoadOutcome {
+    Loaded(Loaded),
+    /// Not analysable: encrypted without a key, failed decryption, or an
+    /// unsupported codec. The value is the explicit state to report.
+    Unavailable(Value),
+}
+
+/// Unwrap an IM4P/IMG4 (decrypting with `iv_key` when given and decoding
+/// complzss/LZFSE) or pass a raw image through.
+///
+/// Memory: the input is decrypted or sliced in its own allocation, and an
+/// expansion is reserved once at its declared size within
+/// [`in_memory_output_limit`], so one call holds at most the input plus that
+/// limit. Beyond it the state is `refused`, before any output is allocated.
+pub fn load(bytes: Vec<u8>, iv_key: Option<&str>) -> Result<LoadOutcome> {
+    let kind = img4::probe(&mut Cursor::new(&bytes), 0, bytes.len() as u64)?;
+    let Some(kind) = kind else {
+        return Ok(LoadOutcome::Loaded(Loaded {
+            bytes,
+            verbatim_offset: Some(0),
+            origin: json!({"container": "raw", "transform": "none"}),
+            provenance: None,
+        }));
+    };
+    let encryption = img4_crypt::encryption_state(&bytes)?;
+    let container = match kind {
+        img4::Img4Kind::Img4 => "img4",
+        img4::Img4Kind::Im4p => "im4p",
+    };
+    let output_limit = in_memory_output_limit(encryption.payload_length);
+    let refused = |declared: u64| {
+        LoadOutcome::Unavailable(json!({
+            "status": "refused",
+            "container": kind,
+            "reason": "in_memory_expansion_limit",
+            "declared_expanded_length": declared,
+            "in_memory_limit": output_limit,
+            "detail": "The payload declares more expanded bytes than one in-memory call may hold \
+                       for its compressed size; nothing was expanded. Materialize it to the store \
+                       to expand it as a stream.",
+        }))
+    };
+    if encryption.state != "plaintext" {
+        let Some(iv_key) = iv_key else {
+            return Ok(LoadOutcome::Unavailable(json!({
+                "status": "encrypted",
+                "container": kind,
+                "encryption": encryption,
+            })));
+        };
+        let (iv, key) = img4_crypt::parse_iv_key(iv_key)?;
+        let mut output = Vec::new();
+        return Ok(
+            match img4_crypt::decrypt(bytes, &iv, key.expose(), output_limit, &mut output)? {
+                DecryptOutcome::Decrypted(result) => {
+                    let transform = if result.decoded.is_some() {
+                        "decrypted_decompressed"
+                    } else {
+                        "decrypted"
+                    };
+                    let algorithm = match &result.decoded {
+                        Some(decoded) => format!("{}+{}", result.cipher, codec_name(decoded)),
+                        None => result.cipher.clone(),
+                    };
+                    let validation = if result.iv_verified {
+                        format!(
+                            "plaintext recognized as {} by magic bytes in the first AES block{}",
+                            result.plaintext_kind,
+                            result
+                                .decoded
+                                .as_ref()
+                                .map_or(String::new(), |decoded| format!(
+                                    "; {}",
+                                    decode_validation(decoded)
+                                ))
+                        )
+                    } else {
+                        format!(
+                            "plaintext recognized as {} by a marker past the first AES block: \
+                             bytes 0..16 depend on the IV and were not checked",
+                            result.plaintext_kind
+                        )
+                    };
+                    let mut provenance = derived(
+                        container,
+                        transform,
+                        "user_supplied_iv_key",
+                        algorithm,
+                        result.iv_verified,
+                        "",
+                        &result.warnings,
+                    );
+                    provenance.validation = validation;
+                    LoadOutcome::Loaded(Loaded {
+                        bytes: output,
+                        verbatim_offset: None,
+                        origin: json!({
+                            "container": kind,
+                            "transform": transform,
+                            "observation": "derived",
+                            "validated": result.iv_verified,
+                            "encryption": encryption,
+                            "decryption": result,
+                        }),
+                        provenance: Some(provenance),
+                    })
+                }
+                DecryptOutcome::Failed {
+                    reason: "decrypted_stream_not_expandable",
+                    detail,
+                } if detail == "im4p_expanded_length_exceeds_limit" => {
+                    refused(encryption.payload_length)
+                }
+                outcome => LoadOutcome::Unavailable(json!({
+                    "status": "failed",
+                    "container": kind,
+                    "encryption": encryption,
+                    "decryption": outcome,
+                })),
+            },
+        );
+    }
+    if let Some(signature) = encryption.compression_signature {
+        let start = encryption.payload_offset as usize;
+        let payload = &bytes[start..start + encryption.payload_length as usize];
+        let declared = img4_decode::declared_expanded_length(
+            payload,
+            signature,
+            img4::inspect_range(&mut Cursor::new(&bytes), 0, bytes.len() as u64, 64)?
+                .payload
+                .declared_uncompressed_length,
+        );
+        let mut output = Vec::new();
+        match declared {
+            Some(declared) if declared > output_limit => return Ok(refused(declared)),
+            Some(declared) => {
+                if output.try_reserve_exact(declared as usize).is_err() {
+                    return Ok(refused(declared));
+                }
+            }
+            None => {}
+        }
+        let outcome = img4_decode::decode_range(
+            &mut Cursor::new(&bytes),
+            0,
+            bytes.len() as u64,
+            output_limit,
+            &mut output,
+        );
+        drop(bytes);
+        return Ok(match outcome {
+            Ok(DecodeOutcome::Decoded(decoded)) => LoadOutcome::Loaded(Loaded {
+                bytes: output,
+                verbatim_offset: None,
+                provenance: Some(derived(
+                    container,
+                    "decompressed",
+                    "none",
+                    codec_name(&decoded).to_owned(),
+                    true,
+                    decode_validation(&decoded),
+                    &[],
+                )),
+                origin: json!({
+                    "container": kind,
+                    "transform": "decompressed",
+                    "observation": "derived",
+                    "decoded": decoded,
+                }),
+            }),
+            Ok(DecodeOutcome::Unsupported {
+                reason: "im4p_expanded_length_exceeds_limit",
+            }) => refused(declared.unwrap_or(0)),
+            Ok(DecodeOutcome::Unsupported { reason }) => LoadOutcome::Unavailable(json!({
+                "status": "unsupported", "container": kind, "reason": reason,
+            })),
+            Err(error) => LoadOutcome::Unavailable(json!({
+                "status": "failed", "container": kind, "reason": format!("{error:#}"),
+            })),
+        });
+    }
+    let start = encryption.payload_offset;
+    let length = encryption.payload_length;
+    Ok(LoadOutcome::Loaded(Loaded {
+        bytes: keep_range(bytes, start as usize, length as usize),
+        verbatim_offset: Some(start),
+        origin: json!({
+            "container": kind,
+            "transform": "none",
+            "payload_type": encryption.component_type,
+            "payload_offset": start,
+        }),
+        provenance: None,
+    }))
+}
+
+/// What a plaintext payload is, by its own bytes.
+pub fn payload_kind(bytes: &[u8]) -> &'static str {
+    if sep::looks_like_sep_firmware(bytes) {
+        return "sep_firmware";
+    }
+    if iboot::identify_banner(bytes).is_some() {
+        return "iboot_family";
+    }
+    img4_crypt::recognize_plaintext(bytes).unwrap_or(if iboot::guess_arch(bytes).is_some() {
+        "raw_code"
+    } else {
+        "unknown"
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct InspectOptions {
+    pub base: Option<u64>,
+    pub arch: Option<RawArch>,
+    /// IV+key text; cleared on drop and redacted from Debug.
+    pub iv_key: Option<SecretText>,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+/// One-call inspection of a firmware component.
+pub fn inspect(bytes: Vec<u8>, options: &InspectOptions) -> Result<Value> {
+    let input_size = bytes.len();
+    let loaded = match load(bytes, options.iv_key.as_ref().map(SecretText::expose))? {
+        LoadOutcome::Loaded(loaded) => loaded,
+        LoadOutcome::Unavailable(mut state) => {
+            state["input_size"] = json!(input_size);
+            state["next_steps"] = json!([
+                "Encrypted payloads stay encrypted: supply the unwrapped IV+key (hex) to decrypt. \
+                 Keys are never searched for or recovered."
+            ]);
+            return Ok(state);
+        }
+    };
+    let kind = payload_kind(&loaded.bytes);
+    let mut report = json!({
+        "status": "complete",
+        "input_size": input_size,
+        "payload_size": loaded.bytes.len(),
+        "origin": loaded.origin,
+        "payload_kind": kind,
+    });
+    match kind {
+        "iboot_family" | "raw_code" => {
+            let inspection = iboot::inspect(&loaded.bytes, options.arch, options.base);
+            if let (Some(arch), Some(base), Some(layout)) = (
+                inspection.architecture,
+                inspection.base.base,
+                &inspection.layout,
+            ) {
+                let symbols =
+                    iboot_symbols::symbolicate(&loaded.bytes, arch, base, layout.code_end);
+                report["symbol_summary"] = json!({
+                    "commands": symbols.commands.len(),
+                    "env_defaults": symbols.env_defaults.len(),
+                    "tasks": symbols.tasks.len(),
+                    "function_labels": symbols.functions.len(),
+                    "source_paths": symbols.source_paths.len(),
+                    "unsupported": symbols.unsupported,
+                    "note": "Labels are inferred; page them with the iboot-symbols operation.",
+                });
+            }
+            report["status"] = json!(inspection.status);
+            report["iboot"] = serde_json::to_value(inspection)?;
+        }
+        "sep_firmware" => {
+            let mut inspection = sep::inspect(&loaded.bytes);
+            report["status"] = json!(inspection.status);
+            let total = inspection.children.len();
+            inspection.children.truncate(sep::MAX_PAGE);
+            inspection.cross_image_calls.truncate(64);
+            report["sep"] = serde_json::to_value(&inspection)?;
+            report["sep"]["children_total"] = json!(total);
+        }
+        "devicetree" => {
+            let page = devicetree::nodes(&loaded.bytes, 0, 1)?;
+            report["devicetree"] = json!({
+                "total_nodes": page.total_nodes,
+                "status": page.status,
+                "root": page.nodes.first(),
+            });
+        }
+        "trust_cache" => {
+            let page = trustcache::page(&loaded.bytes, 0, 0)?;
+            report["trust_cache"] = serde_json::to_value(page)?;
+        }
+        "macho" => {
+            report["next_steps"] = json!([
+                "The payload is a Mach-O image: materialize it and use the regular Mach-O analysis."
+            ]);
+        }
+        _ => {
+            report["status"] = json!("unsupported");
+            report["note"] = json!("The payload matches no supported firmware format.");
+        }
+    }
+    Ok(report)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolKind {
+    Commands,
+    Env,
+    Tasks,
+    Functions,
+    SourcePaths,
+}
+
+/// A page of iBoot symbolication records of one kind.
+pub fn iboot_symbol_page(
+    bytes: Vec<u8>,
+    kind: SymbolKind,
+    options: &InspectOptions,
+) -> Result<Value> {
+    let loaded = match load(bytes, options.iv_key.as_ref().map(SecretText::expose))? {
+        LoadOutcome::Loaded(loaded) => loaded,
+        LoadOutcome::Unavailable(state) => return Ok(state),
+    };
+    let inspection = iboot::inspect(&loaded.bytes, options.arch, options.base);
+    let (Some(arch), Some(base), Some(layout)) = (
+        inspection.architecture,
+        inspection.base.base,
+        &inspection.layout,
+    ) else {
+        return Ok(json!({
+            "status": "unsupported",
+            "reason": "the architecture or load base is unknown; pass --arch/--base",
+            "base": inspection.base,
+        }));
+    };
+    let symbols = iboot_symbols::symbolicate(&loaded.bytes, arch, base, layout.code_end);
+    let limit = options.limit.min(1000);
+    fn page<T: Serialize>(items: &[T], offset: usize, limit: usize) -> Result<(Value, usize)> {
+        let end = offset.saturating_add(limit).min(items.len());
+        let slice = items.get(offset.min(items.len())..end).unwrap_or_default();
+        Ok((serde_json::to_value(slice)?, items.len()))
+    }
+    let (records, total) = match kind {
+        SymbolKind::Commands => page(&symbols.commands, options.offset, limit)?,
+        SymbolKind::Env => page(&symbols.env_defaults, options.offset, limit)?,
+        SymbolKind::Tasks => page(&symbols.tasks, options.offset, limit)?,
+        SymbolKind::Functions => page(&symbols.functions, options.offset, limit)?,
+        SymbolKind::SourcePaths => page(&symbols.source_paths, options.offset, limit)?,
+    };
+    let end = options
+        .offset
+        .saturating_add(records.as_array().map_or(0, Vec::len));
+    Ok(json!({
+        "status": if symbols.truncated { "partial" } else { "complete" },
+        "base": base,
+        "base_state": inspection.base.state,
+        "base_confidence": inspection.base.confidence,
+        "total": total,
+        "offset": options.offset,
+        "next_offset": (end < total).then_some(end),
+        "records": records,
+        "unsupported": symbols.unsupported,
+        "basis_note": "Strings and pointers are observed bytes; labels are inferred from usage or shape.",
+    }))
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SelectOptions {
+    pub base: Option<u64>,
+    pub arch: Option<RawArch>,
+    pub child: Option<usize>,
+    /// IV+key text; cleared on drop and redacted from Debug.
+    pub iv_key: Option<SecretText>,
+}
+
+/// Pin a firmware image (or one SEP child) for native analysis. Returns
+/// the view snapshot and a report with every intermediate child published.
+pub fn select(
+    root: &Path,
+    parent_path: &Path,
+    parent_binary_id: &str,
+    options: &SelectOptions,
+) -> Result<(store::Snapshot, RawFirmwareView, Value)> {
+    store::validate_binary_id(parent_binary_id)?;
+    let bytes = read_input(parent_path)?;
+    let mut report = json!({});
+    let mut loaded = match load(bytes, options.iv_key.as_ref().map(SecretText::expose))? {
+        LoadOutcome::Loaded(loaded) => loaded,
+        LoadOutcome::Unavailable(state) => {
+            bail!(
+                "the firmware payload is not available for analysis: {}",
+                serde_json::to_string(&state)?
+            )
+        }
+    };
+    // Analyse verbatim payload ranges in place; publish transformed bytes.
+    let (backing_id, backing_offset) = match loaded.verbatim_offset {
+        Some(offset) => (parent_binary_id.to_ascii_lowercase(), offset),
+        None => {
+            let snapshot = loaded.publish_derived(root, Some(parent_binary_id))?;
+            report["plaintext_child"] = json!({
+                "binary_id": snapshot.binary_id,
+                "size": snapshot.size,
+                "observation": "derived",
+                "origin": loaded.origin,
+                "provenance": loaded.provenance,
+            });
+            (snapshot.binary_id, 0)
+        }
+    };
+    let bytes = &loaded.bytes;
+    let view = match options.child {
+        Some(index) => {
+            let inspection = sep::inspect(bytes);
+            let child = inspection
+                .children
+                .get(index)
+                .with_context(|| format!("the firmware has no child {index}"))?;
+            report["child"] = serde_json::to_value(child)?;
+            if child.segments.is_empty() {
+                let start = child.file_offset as usize;
+                let slice = &bytes[start..start + child.size as usize];
+                raw_view(
+                    slice,
+                    &backing_id,
+                    backing_offset + child.file_offset,
+                    options,
+                    format!("SEP child {index} ({})", child.role),
+                    &mut report,
+                )?
+            } else {
+                let architecture = options
+                    .arch
+                    .map(RawArch::name)
+                    .or(child.architecture)
+                    .context("the child's architecture is unknown; pass --arch")?;
+                let segments = child
+                    .segments
+                    .iter()
+                    .filter(|segment| segment.memory_size != 0)
+                    .map(|segment| ViewSegment {
+                        name: segment.name.clone(),
+                        address: segment.address,
+                        file_offset: backing_offset + segment.file_offset,
+                        file_size: segment.file_size,
+                        memory_size: segment.memory_size,
+                        executable: segment.executable,
+                        writable: segment.writable,
+                    })
+                    .collect();
+                let declared = child.format == "macho";
+                RawFirmwareView {
+                    version: 1,
+                    parent_binary_id: backing_id.clone(),
+                    label: format!(
+                        "SEP child {index} {}",
+                        child.name.as_deref().unwrap_or(child.role)
+                    ),
+                    architecture: architecture.to_owned(),
+                    entry: child.entry,
+                    base: child.vm_address,
+                    base_state: if declared { "declared" } else { "app_table" }.to_owned(),
+                    base_confidence: if declared { "declared" } else { "table" }.to_owned(),
+                    layout_state: "declared".to_owned(),
+                    segments,
+                }
+            }
+        }
+        None => raw_view(
+            bytes,
+            &backing_id,
+            backing_offset,
+            options,
+            iboot::identify_banner(bytes).map_or_else(
+                || "raw firmware".to_owned(),
+                |banner| format!("{} {}", banner.family, banner.build_tag.unwrap_or_default()),
+            ),
+            &mut report,
+        )?,
+    };
+    validate_view(&view)?;
+    let snapshot = native_view::publish(root, &encode_view(&view)?)?;
+    report["status"] = json!("complete");
+    report["binary_id"] = json!(snapshot.binary_id);
+    report["kind"] = json!("raw_firmware_view");
+    report["view"] = serde_json::to_value(&view)?;
+    report["next_steps"] = json!([
+        "Use this binary_id with find/decompile/xrefs/callers/sweep like any other image.",
+        "The load base and code/data layout are labelled in the view; rerun with --base to override."
+    ]);
+    Ok((snapshot, view, report))
+}
+
+fn raw_view(
+    bytes: &[u8],
+    backing_id: &str,
+    backing_offset: u64,
+    options: &SelectOptions,
+    label: String,
+    report: &mut Value,
+) -> Result<RawFirmwareView> {
+    let inspection = iboot::inspect(bytes, options.arch, options.base);
+    let architecture = inspection
+        .architecture
+        .context("the image architecture is unknown; pass --arch aarch64 or --arch arm")?;
+    let base = inspection.base.base.with_context(|| {
+        format!(
+            "no load base could be inferred ({}); pass --base",
+            serde_json::to_string(&inspection.base).unwrap_or_default()
+        )
+    })?;
+    let layout = inspection.layout.clone().context("no layout")?;
+    let segments = layout
+        .segments
+        .iter()
+        .filter(|segment| segment.size != 0)
+        .map(|segment| ViewSegment {
+            name: segment.name.clone(),
+            address: base + segment.offset,
+            file_offset: backing_offset + segment.offset,
+            file_size: segment.size,
+            memory_size: segment.size,
+            executable: segment.executable,
+            writable: segment.writable,
+        })
+        .collect();
+    let view = RawFirmwareView {
+        version: 1,
+        parent_binary_id: backing_id.to_owned(),
+        label,
+        architecture: architecture.name().to_owned(),
+        entry: Some(base),
+        base: Some(base),
+        base_state: inspection.base.state.to_owned(),
+        base_confidence: inspection.base.confidence.to_owned(),
+        layout_state: layout.state.to_owned(),
+        segments,
+    };
+    report["base"] = serde_json::to_value(&inspection.base)?;
+    report["layout"] = serde_json::to_value(&layout)?;
+    report["banner"] = serde_json::to_value(&inspection.banner)?;
+    Ok(view)
+}
+
+/// Warnings an analysis of a view must carry: what was inferred.
+pub(crate) fn view_warnings(view: &RawFirmwareView) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if view.base_state != "declared" {
+        warnings.push(format!(
+            "raw firmware view: load base 0x{:x} is {} (confidence {}), not declared by the image",
+            view.base.unwrap_or(0),
+            view.base_state,
+            view.base_confidence
+        ));
+    }
+    if view.layout_state != "declared" {
+        warnings.push(
+            "raw firmware view: the code/data split is an inferred layout (page classification)"
+                .to_owned(),
+        );
+    }
+    warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_descriptor_round_trips_and_rejects_invalid_ranges() -> Result<()> {
+        let view = RawFirmwareView {
+            version: 1,
+            parent_binary_id: "a".repeat(64),
+            label: "iBoot".into(),
+            architecture: "aarch64".into(),
+            entry: Some(0x1000),
+            base: Some(0x1000),
+            base_state: "inferred".into(),
+            base_confidence: "high".into(),
+            layout_state: "inferred_layout".into(),
+            segments: vec![ViewSegment {
+                name: "__TEXT".into(),
+                address: 0x1000,
+                file_offset: 0,
+                file_size: 0x100,
+                memory_size: 0x100,
+                executable: true,
+                writable: false,
+            }],
+        };
+        let encoded = encode_view(&view)?;
+        assert!(has_view_magic(&encoded));
+        let decoded: RawFirmwareView = serde_json::from_slice(&encoded[8..])?;
+        assert_eq!(decoded, view);
+        let mut bad = view.clone();
+        bad.segments[0].file_size = 0x200;
+        assert!(validate_view(&bad).is_err());
+        let mut bad = view.clone();
+        bad.architecture = "x86_64".into();
+        assert!(validate_view(&bad).is_err());
+        let mut bad = view;
+        bad.parent_binary_id = "A".repeat(64);
+        assert!(validate_view(&bad).is_err());
+        Ok(())
+    }
+
+    use crate::img4_crypt::tests::{der, im4p};
+    use sha2::{Digest, Sha256};
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "zword-raw-firmware-{label}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn iboot_plaintext() -> Vec<u8> {
+        let mut image = vec![0_u8; 0x4000];
+        for word in image[..0x200].chunks_exact_mut(4) {
+            word.copy_from_slice(&0xd503_201f_u32.to_le_bytes()); // nop
+        }
+        image[..4].copy_from_slice(&0x1400_0100_u32.to_le_bytes());
+        image[0x200..0x200 + 9].copy_from_slice(b"iBoot for");
+        image[0x200 + 9..0x200 + 46].copy_from_slice(b" j42d, Copyright 2007-2015, Apple Inc");
+        image[0x280..0x280 + 15].copy_from_slice(b"iBoot-2817.1.94");
+        image
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// C2-M1: a decrypted payload is stored with a provenance record (never
+    /// the key), labelled derived, and unverified when the IV was not
+    /// checked; every later reader of the child gets that label.
+    #[test]
+    fn decrypted_children_carry_provenance_and_an_unverified_iv_is_labelled() -> Result<()> {
+        let scratch = Scratch::new("provenance");
+        let store = scratch.0.join("store");
+        let iv = [9_u8; 16];
+        let key: Vec<u8> = (0..32).collect();
+        let plaintext = iboot_plaintext();
+        let mut ciphertext = plaintext.clone();
+        crate::img4_crypt_aes::Aes::new(&key)
+            .unwrap()
+            .cbc_encrypt(&iv, &mut ciphertext);
+        let file = im4p(b"ibot", &ciphertext, &[(1, [0; 16], vec![0; 32])]);
+        let input = scratch.0.join("ibot.im4p");
+        std::fs::write(&input, &file)?;
+        let parent_id = format!("{:x}", Sha256::digest(&file));
+        // The wrong IV corrupts block 0 only; the banner past it still matches.
+        let mut wrong_iv = iv;
+        wrong_iv[0] ^= 0x80;
+        let iv_key = format!("{}{}", hex(&wrong_iv), hex(&key));
+
+        let mut args = crate::raw_firmware_cli::FirmwareArgs::default();
+        args.iv_key = Some(iv_key.clone());
+        let reply = crate::raw_firmware_cli::run_operation(
+            crate::raw_firmware_cli::Operation::Decrypt,
+            &input,
+            Some(&parent_id),
+            None,
+            &store,
+            &args,
+        )?;
+        assert_eq!(reply["observation"], "derived");
+        assert_eq!(reply["provenance"]["validated"], false);
+        assert_eq!(reply["provenance"]["key_source"], "user_supplied_iv_key");
+        assert_eq!(reply["provenance"]["algorithm"], "aes-256-cbc");
+        assert_eq!(reply["provenance"]["parent_binary_id"], parent_id.as_str());
+        let child = reply["binary_id"].as_str().unwrap();
+        let snapshot = store::open_snapshot(&store, child)?;
+        let records = native_view::derived_records(&snapshot);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].observation, "derived");
+        assert!(!records[0].validated);
+        assert_eq!(records[0].transform, "decrypted");
+        // Neither the key nor the IV is stored or repeated.
+        let mut stored_text = String::new();
+        for entry in std::fs::read_dir(snapshot.parent().unwrap())? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with("derived-") {
+                stored_text.push_str(&std::fs::read_to_string(entry.path())?);
+            }
+        }
+        assert!(!stored_text.is_empty());
+        for secret in [hex(&key), hex(&wrong_iv), iv_key.clone()] {
+            assert!(!stored_text.contains(&secret));
+            assert!(!reply.to_string().contains(&secret));
+        }
+        assert!(!format!("{args:?}").contains(&hex(&key)));
+
+        // Select publishes the same child; the view's image carries the label.
+        let (view_snapshot, _, report) = select(
+            &store,
+            &input,
+            &parent_id,
+            &SelectOptions {
+                base: Some(0x1_8000_0000),
+                arch: Some(RawArch::Aarch64),
+                child: None,
+                iv_key: Some(SecretText::from(iv_key)),
+            },
+        )?;
+        assert_eq!(report["plaintext_child"]["binary_id"], child);
+        assert_eq!(report["plaintext_child"]["observation"], "derived");
+        let image =
+            native_view::ImageSource::resolve_in_store(&store, &view_snapshot.path)?.open()?;
+        assert!(
+            image.dyld_warnings().iter().any(
+                |warning| warning.contains("derived payload") && warning.contains("UNVERIFIED")
+            ),
+            "{:?}",
+            image.dyld_warnings()
+        );
+        // The right IV is still derived, but validated only as far as the
+        // banner: block 0 is not checked for iBoot either.
+        let right = format!("{}{}", hex(&iv), hex(&key));
+        let LoadOutcome::Loaded(loaded) = load(file.clone(), Some(&right))? else {
+            anyhow::bail!("expected a decrypted payload");
+        };
+        assert_eq!(loaded.bytes, plaintext);
+        assert!(!loaded.provenance.unwrap().validated);
+        Ok(())
+    }
+
+    /// C2-M2: a plaintext payload is kept in the input's allocation (no
+    /// second copy of up to 512 MiB), and a tiny stream that declares a huge
+    /// expansion is refused before anything is expanded or reserved.
+    #[test]
+    fn in_memory_loads_do_not_copy_or_expand_beyond_their_budget() -> Result<()> {
+        let payload = iboot_plaintext();
+        let file = im4p(b"ibot", &payload, &[]);
+        let input_buffer = file.as_ptr();
+        let LoadOutcome::Loaded(loaded) = load(file, None)? else {
+            anyhow::bail!("expected a plaintext payload");
+        };
+        assert_eq!(loaded.bytes, payload);
+        assert!(loaded.provenance.is_none());
+        assert_eq!(
+            loaded.bytes.as_ptr(),
+            input_buffer,
+            "the payload was copied out of the input"
+        );
+
+        // 70 bytes of LZFSE that declare 100 MiB of output.
+        let mut stream = b"bvx2".to_vec();
+        stream.extend([0x5a; 66]);
+        let mut value = der(0x16, b"IM4P");
+        value.extend(der(0x16, b"krnl"));
+        value.extend(der(0x16, b"test"));
+        value.extend(der(0x04, &stream));
+        value.extend(der(0x30, b"\x02\x01\x01\x02\x04\x06\x40\x00\x00"));
+        let bomb = der(0x30, &value);
+        assert!(100 << 20 > in_memory_output_limit(stream.len() as u64));
+        let LoadOutcome::Unavailable(state) = load(bomb, None)? else {
+            anyhow::bail!("a 100 MiB expansion of 70 bytes was attempted");
+        };
+        assert_eq!(state["status"], "refused", "{state}");
+        assert_eq!(state["declared_expanded_length"], 100 << 20);
+
+        // A real payload's budget: 16 MiB compressed may expand to 512 MiB.
+        assert_eq!(in_memory_output_limit(16 << 20), MAX_FIRMWARE_BYTES);
+        assert_eq!(in_memory_output_limit(1024), (64 << 20) + 32 * 1024);
+        Ok(())
+    }
+}

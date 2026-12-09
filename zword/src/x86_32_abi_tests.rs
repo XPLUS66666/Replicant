@@ -1,0 +1,467 @@
+use super::*;
+use crate::analysis::{AnalysisStatus, Block, BoundaryConfidence};
+
+/// The flow name the graph analysis gives an instruction.
+fn flow(instruction: &Instruction) -> &'static str {
+    match instruction.flow_control() {
+        FlowControl::Next => "next",
+        FlowControl::Call => "call",
+        FlowControl::IndirectCall => "indirect_call",
+        FlowControl::Return => "return",
+        FlowControl::UnconditionalBranch => "branch",
+        FlowControl::IndirectBranch => "indirect_branch",
+        FlowControl::ConditionalBranch => "conditional_branch",
+        _ => "interrupt",
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// One block of 32-bit code at `start`, decoded instruction by instruction.
+pub(crate) fn block(start: u64, code: &[u8], successors: &[u64]) -> Block {
+    let mut decoder = Decoder::with_ip(32, code, start, DecoderOptions::NONE);
+    let mut instructions = Vec::new();
+    while decoder.can_decode() {
+        let position = decoder.position();
+        let instruction = decoder.decode();
+        assert!(
+            !instruction.is_invalid(),
+            "invalid code at 0x{:x}",
+            instruction.ip()
+        );
+        let bytes = &code[position..position + instruction.len()];
+        let mut targets = Vec::new();
+        if matches!(
+            instruction.flow_control(),
+            FlowControl::Call | FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
+        ) && instruction.op0_kind() == OpKind::NearBranch32
+        {
+            targets.push(instruction.near_branch_target());
+        }
+        instructions.push(InstructionRecord {
+            address: instruction.ip(),
+            size: instruction.len() as u32,
+            bytes: hex(bytes),
+            text: instruction.to_string(),
+            flow: flow(&instruction).to_owned(),
+            successors: targets,
+            thumb_it: None,
+            jump_table: None,
+            go_call: None,
+            pe_import: None,
+            xbe_kernel_import: None,
+        });
+    }
+    Block {
+        start,
+        instructions,
+        successors: successors.to_vec(),
+    }
+}
+
+/// A complete PE i386 graph of `blocks`, entered at the first.
+pub(crate) fn graph(blocks: Vec<Block>) -> FunctionGraph {
+    let instruction_count = blocks.iter().map(|block| block.instructions.len()).sum();
+    FunctionGraph {
+        schema_version: 1,
+        stage: "reachable_disassembly".to_owned(),
+        format: "pe".to_owned(),
+        architecture: "i386".to_owned(),
+        arm_mode: None,
+        entry: blocks[0].start,
+        limits: Limits {
+            max_instructions: 512,
+            max_blocks: 64,
+        },
+        status: AnalysisStatus::Complete,
+        boundary_confidence: BoundaryConfidence::Verified,
+        instruction_count,
+        blocks,
+        exception_cleanup: None,
+        call_targets: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+fn summary_of(graph: &FunctionGraph, nested: &[(u64, CalleeStack)]) -> CalleeStack {
+    summarize_graph(graph, &|_| false, &|_| None, &mut |address| {
+        nested
+            .iter()
+            .find(|(known, _)| *known == address)
+            .map(|(_, summary)| summary.clone())
+            .unwrap_or_else(|| CalleeStack {
+                pops: Err("depth".to_owned()),
+                ..CalleeStack::default()
+            })
+    })
+}
+
+fn pops(bytes: u16) -> CalleeStack {
+    CalleeStack {
+        pops: Ok(bytes),
+        ..CalleeStack::default()
+    }
+}
+
+#[test]
+fn a_frame_pointer_callee_pops_what_its_return_says() {
+    // push ebp; mov ebp, esp; mov eax, [ebp+8]; add eax, [ebp+0Ch];
+    // pop ebp; ret 8
+    let callee = graph(vec![block(
+        0x401000,
+        &[
+            0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x03, 0x45, 0x0c, 0x5d, 0xc2, 0x08, 0x00,
+        ],
+        &[],
+    )]);
+    let summary = summary_of(&callee, &[]);
+    assert_eq!(summary.pops, Ok(8));
+    assert_eq!(summary.stack_read, 8);
+    assert!(!summary.ecx && !summary.edx && summary.other.is_none() && !summary.escapes);
+    // The words round-trip through the graph warning.
+    assert_eq!(CalleeStack::parse(&summary.words()), Some(summary));
+}
+
+#[test]
+fn ecx_and_edx_read_at_entry_are_register_arguments() {
+    // mov eax, [ecx+4]; ret 4
+    let thiscall = graph(vec![block(
+        0x401000,
+        &[0x8b, 0x41, 0x04, 0xc2, 0x04, 0x00],
+        &[],
+    )]);
+    let summary = summary_of(&thiscall, &[]);
+    assert_eq!(summary.pops, Ok(4));
+    assert!(summary.ecx && !summary.edx);
+    // lea eax, [ecx+edx]; ret
+    let fastcall = graph(vec![block(0x401000, &[0x8d, 0x04, 0x11, 0xc3], &[])]);
+    let summary = summary_of(&fastcall, &[]);
+    assert_eq!(summary.pops, Ok(0));
+    assert!(summary.ecx && summary.edx);
+    // push ecx (room for a local); mov eax, [esp+8]; mov [esp], eax;
+    // pop eax; ret: ECX's value is never used.
+    let local = graph(vec![block(
+        0x401000,
+        &[0x51, 0x8b, 0x44, 0x24, 0x08, 0x89, 0x04, 0x24, 0x58, 0xc3],
+        &[],
+    )]);
+    let summary = summary_of(&local, &[]);
+    assert_eq!(summary.pops, Ok(0));
+    assert!(!summary.ecx);
+    assert_eq!(summary.stack_read, 4);
+    // xor ecx, ecx; mov eax, esi; ret: ESI is read at entry.
+    let custom = graph(vec![block(0x401000, &[0x33, 0xc9, 0x8b, 0xc6, 0xc3], &[])]);
+    let summary = summary_of(&custom, &[]);
+    assert!(!summary.ecx);
+    assert_eq!(summary.other, Some("esi"));
+}
+
+#[test]
+fn an_unbalanced_or_unknown_stack_leaves_the_pops_unknown() {
+    // sub esp, 4; ret
+    let unbalanced = graph(vec![block(0x401000, &[0x83, 0xec, 0x04, 0xc3], &[])]);
+    assert_eq!(
+        summary_of(&unbalanced, &[]).pops,
+        Err("unbalanced".to_owned())
+    );
+    // push 2; push 1; call 0x402000; ret: the nested callee decides.
+    let code = [0x6a, 0x02, 0x6a, 0x01, 0xe8, 0xf7, 0x0f, 0x00, 0x00, 0xc3];
+    let caller = graph(vec![block(0x401000, &code, &[])]);
+    assert_eq!(
+        caller.blocks[0].instructions[2].text, "call 00402000h",
+        "the fixture calls 0x402000"
+    );
+    assert_eq!(summary_of(&caller, &[(0x402000, pops(8))]).pops, Ok(0));
+    assert_eq!(
+        summary_of(&caller, &[(0x402000, pops(0))]).pops,
+        Err("unbalanced".to_owned())
+    );
+    assert_eq!(
+        summary_of(&caller, &[]).pops,
+        Err("depth-unknown".to_owned())
+    );
+    // A frame pointer restores the stack whatever the nested call did:
+    // push ebp; mov ebp, esp; push 1; call 0x402000; mov esp, ebp;
+    // pop ebp; ret 4
+    let code = [
+        0x55, 0x8b, 0xec, 0x6a, 0x01, 0xe8, 0xf6, 0x0f, 0x00, 0x00, 0x8b, 0xe5, 0x5d, 0xc2, 0x04,
+        0x00,
+    ];
+    let framed = graph(vec![block(0x401000, &code, &[])]);
+    assert_eq!(summary_of(&framed, &[]).pops, Ok(4));
+    // Returns that disagree.
+    // test ecx, ecx; jz L; ret 4; L: ret 8
+    let mixed = graph(vec![
+        block(0x401000, &[0x85, 0xc9, 0x74, 0x03], &[0x401004, 0x401007]),
+        block(0x401004, &[0xc2, 0x04, 0x00], &[]),
+        block(0x401007, &[0xc2, 0x08, 0x00], &[]),
+    ]);
+    assert_eq!(
+        summary_of(&mixed, &[]).pops,
+        Err("mixed-returns".to_owned())
+    );
+}
+
+#[test]
+fn the_stack_probe_is_recognised_byte_for_byte() {
+    assert!(is_stack_probe(&PROBE));
+    let mut bnd = PROBE[..22].to_vec();
+    bnd.extend_from_slice(&[0xf2, 0x72, 0x0b]);
+    bnd.extend_from_slice(&PROBE[24..33]);
+    bnd.extend_from_slice(&[0xf2, 0xc3]);
+    bnd.extend_from_slice(&PROBE[34..]);
+    assert!(is_stack_probe(&bnd));
+    let mut changed = PROBE;
+    changed[3] = 0x08; // lea ecx, [esp+8]
+    assert!(!is_stack_probe(&changed));
+}
+
+fn import(library: &str, name: &str) -> PeImportTarget {
+    use crate::pe_metadata::{PeImportTable, PeString};
+    let string = |text: &str| PeString {
+        text: text.to_owned(),
+        file_offset: 0,
+    };
+    PeImportTarget {
+        slot_address: 0x402000,
+        iat_file_offset: 0,
+        descriptor_file_offset: 0,
+        lookup_file_offset: 0,
+        library: string(library),
+        name: Some(string(name)),
+        ordinal: None,
+        table: PeImportTable::Ordinary,
+    }
+}
+
+#[test]
+fn imports_take_their_convention_from_decoration_or_prototype() {
+    let evidence = |library: &str, name: &str| import_evidence(&import(library, name));
+    let decorated = evidence("thing.dll", "_Frobnicate@12").unwrap();
+    assert_eq!(
+        (
+            decorated.kind,
+            decorated.pops,
+            decorated.words,
+            decorated.basis
+        ),
+        (I386Kind::Stdcall, 12, Some(3), I386Basis::Decoration)
+    );
+    let fast = evidence("thing.dll", "@Twiddle@8").unwrap();
+    assert_eq!((fast.kind, fast.pops), (I386Kind::Fastcall, 0));
+    assert!(evidence("thing.dll", "@Twiddle@16").is_err());
+    let create = evidence("KERNEL32.dll", "CreateFileW").unwrap();
+    assert_eq!(
+        (create.kind, create.pops, create.words, create.basis),
+        (I386Kind::Stdcall, 28, Some(7), I386Basis::ImportPrototype)
+    );
+    let memset = evidence("msvcrt.dll", "memset").unwrap();
+    assert_eq!(
+        (memset.kind, memset.pops, memset.words),
+        (I386Kind::Cdecl, 0, Some(3))
+    );
+    let printf = evidence("USER32.dll", "wsprintfW").unwrap();
+    assert_eq!(
+        (printf.kind, printf.pops, printf.words),
+        (I386Kind::Cdecl, 0, None)
+    );
+    assert!(evidence("thing.dll", "NoSuchFunctionAnywhere").is_err());
+}
+
+fn effects_of(blocks: &[IrBlock], address: u64) -> Vec<Effect> {
+    blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .find(|instruction| instruction.address == address)
+        .map(|instruction| instruction.effects.clone())
+        .unwrap()
+}
+
+fn warn(graph: &mut FunctionGraph, target: u64, summary: &CalleeStack) {
+    let mut summaries = BTreeMap::new();
+    summaries.insert(target, summary.words());
+    graph.warnings.extend(crate::callee_effects::warnings(
+        CALLEE_STACK_WARNING_PREFIX,
+        &summaries,
+    ));
+}
+
+#[test]
+fn calls_are_modeled_from_callee_evidence_and_checked_against_the_returns() {
+    // push 2; push 1; call 0x402000; ret
+    let code = [0x6a, 0x02, 0x6a, 0x01, 0xe8, 0xf7, 0x0f, 0x00, 0x00, 0xc3];
+    let mut caller = graph(vec![block(0x401000, &code, &[])]);
+    warn(&mut caller, 0x402000, &pops(8));
+    let ir = crate::ir::lift_function_for_schema(&caller, crate::ir::I386_ABI_IR_SCHEMA_VERSION);
+    let effects = effects_of(&ir.blocks, 0x401004);
+    let [
+        Effect::AbiCall {
+            convention: CallConvention::I386(call),
+            ..
+        },
+        pop,
+    ] = effects.as_slice()
+    else {
+        panic!("unexpected effects: {effects:?}");
+    };
+    assert_eq!(
+        *call,
+        I386Call {
+            kind: I386Kind::Stdcall,
+            callee_pops: 8,
+            stack_words: Some(2),
+            basis: I386Basis::CalleeCode,
+        }
+    );
+    assert_eq!(*pop, stack_pop(8));
+    assert!(crate::callee_effects::kept_call(&effects).is_some());
+
+    // The same caller with a callee that removes nothing returns with
+    // the stack four bytes short: no call of it is modeled.
+    let mut wrong = graph(vec![block(0x401000, &code, &[])]);
+    warn(&mut wrong, 0x402000, &pops(0));
+    let ir = crate::ir::lift_function_for_schema(&wrong, crate::ir::I386_ABI_IR_SCHEMA_VERSION);
+    let effects = effects_of(&ir.blocks, 0x401004);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Call { .. }, Effect::Opaque { reason }]
+            if reason.contains("does not find the stack pointer")),
+        "{effects:?}"
+    );
+
+    // No evidence about the callee: the call keeps its opaque effect.
+    let bare = graph(vec![block(0x401000, &code, &[])]);
+    let ir = crate::ir::lift_function_for_schema(&bare, crate::ir::I386_ABI_IR_SCHEMA_VERSION);
+    assert!(matches!(
+        effects_of(&ir.blocks, 0x401004).as_slice(),
+        [Effect::Call { .. }, Effect::Opaque { reason }] if reason.contains("no evidence")
+    ));
+    // Earlier schemas are unchanged.
+    let ir = crate::ir::lift_function_for_schema(
+        &caller,
+        crate::ir::X86_PACKED_CONVERT_IR_SCHEMA_VERSION,
+    );
+    assert!(matches!(
+        effects_of(&ir.blocks, 0x401004).as_slice(),
+        [Effect::Call { .. }, Effect::Opaque { reason }]
+            if reason == "32-bit call stack and ABI effects are not modeled"
+    ));
+}
+
+#[test]
+fn an_indirect_call_the_caller_cleans_up_after_is_cdecl() {
+    // push 1; call eax; add esp, 4; ret
+    let code = [0x6a, 0x01, 0xff, 0xd0, 0x83, 0xc4, 0x04, 0xc3];
+    let caller = graph(vec![block(0x401000, &code, &[])]);
+    let ir = crate::ir::lift_function_for_schema(&caller, crate::ir::I386_ABI_IR_SCHEMA_VERSION);
+    let effects = effects_of(&ir.blocks, 0x401002);
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::AbiCall {
+                target: ControlTarget::Indirect { .. },
+                convention: CallConvention::I386(I386Call {
+                    kind: I386Kind::Cdecl,
+                    callee_pops: 0,
+                    stack_words: Some(1),
+                    basis: I386Basis::CallerCleanup,
+                }),
+                ..
+            }]
+        ),
+        "{effects:?}"
+    );
+    // Without the cleanup nothing says who removes the argument.
+    let code = [0x6a, 0x01, 0xff, 0xd0, 0xc3];
+    let caller = graph(vec![block(0x401000, &code, &[])]);
+    let ir = crate::ir::lift_function_for_schema(&caller, crate::ir::I386_ABI_IR_SCHEMA_VERSION);
+    assert!(matches!(
+        effects_of(&ir.blocks, 0x401002).as_slice(),
+        [Effect::Call { .. }, Effect::Opaque { reason }] if reason.contains("indirect call")
+    ));
+}
+
+#[test]
+fn the_header_names_each_convention_with_its_basis() {
+    let call = |kind, basis| {
+        Some(CallConvention::I386(I386Call {
+            kind,
+            callee_pops: 0,
+            stack_words: None,
+            basis,
+        }))
+    };
+    let text = header_conventions(
+        [
+            call(I386Kind::Stdcall, I386Basis::CalleeCode),
+            call(I386Kind::Cdecl, I386Basis::CallerCleanup),
+            call(I386Kind::Stdcall, I386Basis::ImportPrototype),
+            call(I386Kind::Stdcall, I386Basis::CalleeCode),
+        ]
+        .into_iter(),
+    );
+    assert_eq!(
+        text.as_deref(),
+        Some("i386_stdcall 3 (callee ret 2, import prototype 1), i386_cdecl 1 (caller cleanup 1)")
+    );
+    assert_eq!(
+        header_conventions([Some(CallConvention::MicrosoftX64)].into_iter()),
+        None
+    );
+}
+
+#[test]
+fn a_modeled_caller_decompiles_with_its_arguments_and_a_known_stack() {
+    use crate::decompile::pipeline::{Context, run};
+    // push ebp; mov ebp, esp; push 2; push 1; call 0x402000 (stdcall);
+    // push eax; call 0x402100 (cdecl); add esp, 4; pop ebp; ret
+    let code = [
+        0x55, 0x8b, 0xec, // push ebp; mov ebp, esp
+        0x6a, 0x02, 0x6a, 0x01, // push 2; push 1
+        0xe8, 0xf4, 0x0f, 0x00, 0x00, // call 0x402000
+        0x50, // push eax
+        0xe8, 0xee, 0x10, 0x00, 0x00, // call 0x402100
+        0x83, 0xc4, 0x04, // add esp, 4
+        0x5d, // pop ebp
+        0xc3, // ret
+    ];
+    let mut caller = graph(vec![block(0x401000, &code, &[])]);
+    assert_eq!(caller.blocks[0].instructions[4].text, "call 00402000h");
+    assert_eq!(caller.blocks[0].instructions[6].text, "call 00402100h");
+    warn(&mut caller, 0x402000, &pops(8));
+    warn(
+        &mut caller,
+        0x402100,
+        &CalleeStack {
+            pops: Ok(0),
+            stack_read: 4,
+            ..CalleeStack::default()
+        },
+    );
+    let output = run(&caller, &Context::current());
+    assert_eq!(
+        crate::decompile::profile::base_profile_id(output.profile.id),
+        crate::decompile::profile::I386_ABI_PROFILE
+    );
+    let text: Vec<&str> = output
+        .decompilation
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect();
+    let text = text.join("\n");
+    assert!(text.contains("v1 = sub_402000(1, 2);"), "{text}");
+    assert!(text.contains("return sub_402100(v1);"), "{text}");
+    assert!(!text.contains("unknown_esp"), "{text}");
+    assert!(
+        text.contains("i386_stdcall 1 (callee ret 1), i386_cdecl 1 (callee ret 1)"),
+        "{text}"
+    );
+    assert_eq!(
+        output.decompilation.status,
+        crate::decompile::DecompilationStatus::Complete,
+        "{text}\n{:?}",
+        output.decompilation.unknowns
+    );
+}
