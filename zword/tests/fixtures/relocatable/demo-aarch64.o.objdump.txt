@@ -1,0 +1,86 @@
+
+demo-aarch64.o:	file format elf64-littleaarch64
+
+Disassembly of section .text:
+
+0000000000000000 <add_scaled>:
+       0: a9be7bfd     	stp	x29, x30, [sp, #-0x20]!
+       4: a9014ff4     	stp	x20, x19, [sp, #0x10]
+       8: 910003fd     	mov	x29, sp
+       c: 2a0103f3     	mov	w19, w1
+      10: 2a0003f4     	mov	w20, w0
+      14: 94000000     	bl	0x14 <add_scaled+0x14>
+		0000000000000014:  R_AARCH64_CALL26	report_value
+      18: 90000008     	adrp	x8, 0x0 <add_scaled>
+		0000000000000018:  R_AARCH64_ADR_GOT_PAGE	external_counter
+      1c: 4b140269     	sub	w9, w19, w20
+      20: f9400108     	ldr	x8, [x8]
+		0000000000000020:  R_AARCH64_LD64_GOT_LO12_NC	external_counter
+      24: 0b140d29     	add	w9, w9, w20, lsl #3
+      28: b9400108     	ldr	w8, [x8]
+      2c: 0b080128     	add	w8, w9, w8
+      30: 11000d00     	add	w0, w8, #0x3
+      34: a9414ff4     	ldp	x20, x19, [sp, #0x10]
+      38: a8c27bfd     	ldp	x29, x30, [sp], #0x20
+      3c: d65f03c0     	ret
+
+0000000000000040 <square>:
+      40: 1b007c00     	mul	w0, w0, w0
+      44: d65f03c0     	ret
+
+0000000000000048 <negate>:
+      48: 4b0003e0     	neg	w0, w0
+      4c: d65f03c0     	ret
+
+0000000000000050 <apply>:
+      50: 90000008     	adrp	x8, 0x0 <add_scaled>
+		0000000000000050:  R_AARCH64_ADR_PREL_PG_HI21	shared_total
+      54: 1200000a     	and	w10, w0, #0x1
+      58: 9000000b     	adrp	x11, 0x0 <add_scaled>
+		0000000000000058:  R_AARCH64_ADR_PREL_PG_HI21	operations
+      5c: 9100016b     	add	x11, x11, #0x0
+		000000000000005c:  R_AARCH64_ADD_ABS_LO12_NC	operations
+      60: b9400109     	ldr	w9, [x8]
+		0000000000000060:  R_AARCH64_LDST32_ABS_LO12_NC	shared_total
+      64: 2a0103e0     	mov	w0, w1
+      68: f86a5962     	ldr	x2, [x11, w10, uxtw #3]
+      6c: 0b010129     	add	w9, w9, w1
+      70: b9000109     	str	w9, [x8]
+		0000000000000070:  R_AARCH64_LDST32_ABS_LO12_NC	shared_total
+      74: d61f0040     	br	x2
+
+0000000000000078 <greeting>:
+      78: a9bf7bfd     	stp	x29, x30, [sp, #-0x10]!
+      7c: 910003fd     	mov	x29, sp
+      80: 90000000     	adrp	x0, 0x0 <add_scaled>
+		0000000000000080:  R_AARCH64_ADR_PREL_PG_HI21	.rodata.str1.1
+      84: 91000000     	add	x0, x0, #0x0
+		0000000000000084:  R_AARCH64_ADD_ABS_LO12_NC	.rodata.str1.1
+      88: 94000000     	bl	0x88 <greeting+0x10>
+		0000000000000088:  R_AARCH64_CALL26	puts
+      8c: 90000000     	adrp	x0, 0x0 <add_scaled>
+		000000000000008c:  R_AARCH64_ADR_PREL_PG_HI21	.rodata.str1.1+0x10
+      90: 91000000     	add	x0, x0, #0x0
+		0000000000000090:  R_AARCH64_ADD_ABS_LO12_NC	.rodata.str1.1+0x10
+      94: a8c17bfd     	ldp	x29, x30, [sp], #0x10
+      98: d65f03c0     	ret
+
+000000000000009c <make_buffer>:
+      9c: a9be7bfd     	stp	x29, x30, [sp, #-0x20]!
+      a0: f9000bf3     	str	x19, [sp, #0x10]
+      a4: 910003fd     	mov	x29, sp
+      a8: 94000000     	bl	0xa8 <make_buffer+0xc>
+		00000000000000a8:  R_AARCH64_CALL26	malloc
+      ac: b50000e0     	cbnz	x0, 0xc8 <make_buffer+0x2c>
+      b0: 90000008     	adrp	x8, 0x0 <add_scaled>
+		00000000000000b0:  R_AARCH64_ADR_PREL_PG_HI21	.rodata.str1.1+0x15
+      b4: 91000108     	add	x8, x8, #0x0
+		00000000000000b4:  R_AARCH64_ADD_ABS_LO12_NC	.rodata.str1.1+0x15
+      b8: aa0003f3     	mov	x19, x0
+      bc: aa0803e0     	mov	x0, x8
+      c0: 94000000     	bl	0xc0 <make_buffer+0x24>
+		00000000000000c0:  R_AARCH64_CALL26	puts
+      c4: aa1303e0     	mov	x0, x19
+      c8: f9400bf3     	ldr	x19, [sp, #0x10]
+      cc: a8c27bfd     	ldp	x29, x30, [sp], #0x20
+      d0: d65f03c0     	ret

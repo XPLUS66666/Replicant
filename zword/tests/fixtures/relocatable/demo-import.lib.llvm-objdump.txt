@@ -1,0 +1,25 @@
+
+demo-import.lib(demo.dll):	file format coff-x86-64
+rw-r--r-- 0/0    361 Thu Jan  1 07:00:00 1970 demo.dll
+
+demo-import.lib(demo.dll):	file format coff-x86-64
+rw-r--r-- 0/0    127 Thu Jan  1 07:00:00 1970 demo.dll
+
+demo-import.lib(demo.dll):	file format coff-x86-64
+rw-r--r-- 0/0    160 Thu Jan  1 07:00:00 1970 demo.dll
+
+demo-import.lib(demo.dll):	file format COFF-import-file
+
+rw-r--r-- 0/0     40 Thu Jan  1 07:00:00 1970 demo.dll
+
+demo-import.lib(demo.dll):	file format COFF-import-file
+
+rw-r--r-- 0/0     35 Thu Jan  1 07:00:00 1970 demo.dll
+
+demo-import.lib(demo.dll):	file format COFF-import-file
+
+rw-r--r-- 0/0     38 Thu Jan  1 07:00:00 1970 demo.dll
+
+demo-import.lib(demo.dll):	file format COFF-import-file
+
+rw-r--r-- 0/0     42 Thu Jan  1 07:00:00 1970 demo.dll

@@ -1,0 +1,30 @@
+
+demo.dll:
+00000000 i .idata$2
+00000000 ? .idata$4
+00000000 ? .idata$5
+00000000 i .idata$6
+00000000 I __IMPORT_DESCRIPTOR_demo
+         U __NULL_IMPORT_DESCRIPTOR
+         U demo_NULL_THUNK_DATA
+
+demo.dll:
+00000000 I __NULL_IMPORT_DESCRIPTOR
+
+demo.dll:
+00000000 I demo_NULL_THUNK_DATA
+
+demo.dll:
+00000000 T __imp_add_scaled
+00000000 T add_scaled
+
+demo.dll:
+00000000 T __imp_apply
+00000000 T apply
+
+demo.dll:
+00000000 T __imp_greeting
+00000000 T greeting
+
+demo.dll:
+00000000 D __imp_shared_total

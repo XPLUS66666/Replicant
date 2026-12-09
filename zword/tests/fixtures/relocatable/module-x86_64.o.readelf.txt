@@ -1,0 +1,59 @@
+There are 17 section headers, starting at offset 0x408:
+
+Section Headers:
+  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
+  [ 1] .text             PROGBITS        0000000000000000 000040 000015 00  AX  0   0 16
+  [ 2] .rela.text        RELA            0000000000000000 000298 000030 18   I 14   1  8
+  [ 3] .data             PROGBITS        0000000000000000 000055 000000 00  WA  0   0  1
+  [ 4] .bss              NOBITS          0000000000000000 000058 000004 00  WA  0   0  4
+  [ 5] .rodata.str1.1    PROGBITS        0000000000000000 000058 000022 01 AMS  0   0  1
+  [ 6] .init.text        PROGBITS        0000000000000000 000080 00002c 00  AX  0   0 16
+  [ 7] .rela.init.text   RELA            0000000000000000 0002c8 000060 18   I 14   6  8
+  [ 8] .exit.text        PROGBITS        0000000000000000 0000b0 000018 00  AX  0   0 16
+  [ 9] .rela.exit.text   RELA            0000000000000000 000328 000048 18   I 14   8  8
+  [10] .rodata           PROGBITS        0000000000000000 0000d0 000010 00   A  0   0 16
+  [11] .comment          PROGBITS        0000000000000000 0000e0 00002e 01  MS  0   0  1
+  [12] .note.GNU-stack   PROGBITS        0000000000000000 00010e 000000 00      0   0  1
+  [13] .note.gnu.property NOTE            0000000000000000 000110 000020 00   A  0   0  8
+  [14] .symtab           SYMTAB          0000000000000000 000130 000120 18     15   7  8
+  [15] .strtab           STRTAB          0000000000000000 000250 000048 00      0   0  1
+  [16] .shstrtab         STRTAB          0000000000000000 000370 000094 00      0   0  1
+Key to Flags:
+  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
+  L (link order), O (extra OS processing required), G (group), T (TLS),
+  C (compressed), x (unknown), o (OS specific), E (exclude),
+  D (mbind), l (large), p (processor specific)
+
+Relocation section '.rela.text' at offset 0x298 contains 2 entries:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000000009  0000000200000002 R_X86_64_PC32          0000000000000000 .bss - 4
+0000000000000010  000000060000000b R_X86_64_32S           0000000000000000 .rodata + 0
+
+Relocation section '.rela.init.text' at offset 0x2c8 contains 4 entries:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+000000000000000b  0000000800000002 R_X86_64_PC32          0000000000000000 jiffies - 4
+0000000000000012  000000030000000b R_X86_64_32S           0000000000000000 .rodata.str1.1 + 0
+0000000000000018  0000000200000002 R_X86_64_PC32          0000000000000000 .bss - 4
+0000000000000021  0000000900000004 R_X86_64_PLT32         0000000000000000 printk - 4
+
+Relocation section '.rela.exit.text' at offset 0x328 contains 3 entries:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000000006  0000000200000002 R_X86_64_PC32          0000000000000000 .bss - 4
+000000000000000d  000000030000000b R_X86_64_32S           0000000000000000 .rodata.str1.1 + 10
+0000000000000014  0000000900000004 R_X86_64_PLT32         0000000000000000 printk - 4
+
+Symbol table '.symtab' contains 12 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS module.c
+     2: 0000000000000000     0 SECTION LOCAL  DEFAULT    4 .bss
+     3: 0000000000000000     0 SECTION LOCAL  DEFAULT    5 .rodata.str1.1
+     4: 0000000000000000     4 OBJECT  LOCAL  DEFAULT    4 counter
+     5: 0000000000000000    16 OBJECT  LOCAL  DEFAULT   10 table.0
+     6: 0000000000000000     0 SECTION LOCAL  DEFAULT   10 .rodata
+     7: 0000000000000000    44 FUNC    GLOBAL DEFAULT    6 demo_init
+     8: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND jiffies
+     9: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND printk
+    10: 0000000000000000    24 FUNC    GLOBAL DEFAULT    8 demo_exit
+    11: 0000000000000000    21 FUNC    GLOBAL DEFAULT    1 demo_query

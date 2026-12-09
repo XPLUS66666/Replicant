@@ -1,0 +1,95 @@
+demo-arm64-apple.o:
+(__TEXT,__text) section
+_add_scaled:
+       0:	f4 4f be a9	stp	x20, x19, [sp, #-0x20]!
+       4:	fd 7b 01 a9	stp	x29, x30, [sp, #0x10]
+       8:	fd 43 00 91	add	x29, sp, #0x10
+       c:	f3 03 01 aa	mov	x19, x1
+      10:	f4 03 00 aa	mov	x20, x0
+      14:	00 00 00 94	bl	_report_value
+      18:	68 02 14 4b	sub	w8, w19, w20
+      1c:	08 0d 14 0b	add	w8, w8, w20, lsl #3
+      20:	09 00 00 90	adrp	x9, _external_counter@GOTPAGE
+      24:	29 01 40 f9	ldr	x9, [x9, _external_counter@GOTPAGEOFF]
+      28:	29 01 40 b9	ldr	w9, [x9]
+      2c:	08 01 09 0b	add	w8, w8, w9
+      30:	00 0d 00 11	add	w0, w8, #0x3
+      34:	fd 7b 41 a9	ldp	x29, x30, [sp, #0x10]
+      38:	f4 4f c2 a8	ldp	x20, x19, [sp], #0x20
+      3c:	c0 03 5f d6	ret
+_square:
+      40:	00 7c 00 1b	mul	w0, w0, w0
+      44:	c0 03 5f d6	ret
+_negate:
+      48:	e0 03 00 4b	neg	w0, w0
+      4c:	c0 03 5f d6	ret
+_apply:
+      50:	08 00 00 90	adrp	x8, _shared_total@PAGE
+      54:	09 01 40 b9	ldr	w9, [x8, _shared_total@PAGEOFF]
+      58:	29 01 01 0b	add	w9, w9, w1
+      5c:	09 01 00 b9	str	w9, [x8, _shared_total@PAGEOFF]
+      60:	08 00 00 12	and	w8, w0, #0x1
+      64:	09 00 00 90	adrp	x9, _operations@PAGE
+      68:	29 01 00 91	add	x9, x9, _operations@PAGEOFF
+      6c:	22 59 68 f8	ldr	x2, [x9, w8, uxtw #3]
+      70:	e0 03 01 aa	mov	x0, x1
+      74:	40 00 1f d6	br	x2
+_greeting:
+      78:	fd 7b bf a9	stp	x29, x30, [sp, #-0x10]!
+      7c:	fd 03 00 91	mov	x29, sp
+      80:	00 00 00 90	adrp	x0, l_.str@PAGE
+      84:	00 00 00 91	add	x0, x0, l_.str@PAGEOFF
+      88:	00 00 00 94	bl	_puts
+      8c:	00 00 00 90	adrp	x0, l_.str.1@PAGE
+      90:	00 00 00 91	add	x0, x0, l_.str.1@PAGEOFF
+      94:	fd 7b c1 a8	ldp	x29, x30, [sp], #0x10
+      98:	c0 03 5f d6	ret
+_make_buffer:
+      9c:	f4 4f be a9	stp	x20, x19, [sp, #-0x20]!
+      a0:	fd 7b 01 a9	stp	x29, x30, [sp, #0x10]
+      a4:	fd 43 00 91	add	x29, sp, #0x10
+      a8:	00 00 00 94	bl	_malloc
+      ac:	e0 00 00 b5	cbnz	x0, 0xc8
+      b0:	08 00 00 90	adrp	x8, l_.str.2@PAGE
+      b4:	08 01 00 91	add	x8, x8, l_.str.2@PAGEOFF
+      b8:	f3 03 00 aa	mov	x19, x0
+      bc:	e0 03 08 aa	mov	x0, x8
+      c0:	00 00 00 94	bl	_puts
+      c4:	e0 03 13 aa	mov	x0, x19
+      c8:	fd 7b 41 a9	ldp	x29, x30, [sp, #0x10]
+      cc:	f4 4f c2 a8	ldp	x20, x19, [sp], #0x20
+      d0:	c0 03 5f d6	ret
+Relocation information (__TEXT,__text) 17 entries
+address  pcrel length extern type    scattered symbolnum/value
+000000c0 True  long   True   BR26    False     _puts
+000000b4 False long   True   PAGOF12 False     l_.str.2
+000000b0 True  long   True   PAGE21  False     l_.str.2
+000000a8 True  long   True   BR26    False     _malloc
+00000090 False long   True   PAGOF12 False     l_.str.1
+0000008c True  long   True   PAGE21  False     l_.str.1
+00000088 True  long   True   BR26    False     _puts
+00000084 False long   True   PAGOF12 False     l_.str
+00000080 True  long   True   PAGE21  False     l_.str
+00000068 False long   True   PAGOF12 False     _operations
+00000064 True  long   True   PAGE21  False     _operations
+0000005c False long   True   PAGOF12 False     _shared_total
+00000054 False long   True   PAGOF12 False     _shared_total
+00000050 True  long   True   PAGE21  False     _shared_total
+00000024 False long   True   GOTLDPOFFalse     _external_counter
+00000020 True  long   True   GOTLDP  False     _external_counter
+00000014 True  long   True   BR26    False     _report_value
+Relocation information (__DATA,__const) 2 entries
+address  pcrel length extern type    scattered symbolnum/value
+00000008 False ?( 3)  True   UNSIGND False     _negate
+00000000 False ?( 3)  True   UNSIGND False     _square
+Relocation information (__LD,__compact_unwind) 6 entries
+address  pcrel length extern type    scattered symbolnum/value
+000000a0 False ?( 3)  False  UNSIGND False     1 (__TEXT,__text)
+00000080 False ?( 3)  False  UNSIGND False     1 (__TEXT,__text)
+00000060 False ?( 3)  False  UNSIGND False     1 (__TEXT,__text)
+00000040 False ?( 3)  False  UNSIGND False     1 (__TEXT,__text)
+00000020 False ?( 3)  False  UNSIGND False     1 (__TEXT,__text)
+00000000 False ?( 3)  False  UNSIGND False     1 (__TEXT,__text)
+Mach header
+      magic cputype cpusubtype  caps    filetype ncmds sizeofcmds      flags
+MH_MAGIC_64   ARM64        ALL  0x00      OBJECT     5        616 SUBSECTIONS_VIA_SYMBOLS

@@ -1,0 +1,6 @@
+LIBRARY demo.dll
+EXPORTS
+    add_scaled
+    apply @7
+    greeting
+    shared_total DATA

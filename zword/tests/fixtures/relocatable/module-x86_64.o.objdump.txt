@@ -1,0 +1,44 @@
+
+module-x86_64.o:	file format elf64-x86-64
+
+Disassembly of section .text:
+
+0000000000000000 <demo_query>:
+       0: f3 0f 1e fa                  	endbr64
+       4: 83 e7 03                     	andl	$0x3, %edi
+       7: 8b 05 00 00 00 00            	movl	(%rip), %eax            # 0xd <demo_query+0xd>
+		0000000000000009:  R_X86_64_PC32	.bss-0x4
+       d: 03 04 bd 00 00 00 00         	addl	(,%rdi,4), %eax
+		0000000000000010:  R_X86_64_32S	.rodata
+      14: c3                           	retq
+
+Disassembly of section .init.text:
+
+0000000000000000 <demo_init>:
+       0: f3 0f 1e fa                  	endbr64
+       4: 48 83 ec 08                  	subq	$0x8, %rsp
+       8: 48 8b 05 00 00 00 00         	movq	(%rip), %rax            # 0xf <demo_init+0xf>
+		000000000000000b:  R_X86_64_PC32	jiffies-0x4
+       f: 48 c7 c7 00 00 00 00         	movq	$0x0, %rdi
+		0000000000000012:  R_X86_64_32S	.rodata.str1.1
+      16: 89 05 00 00 00 00            	movl	%eax, (%rip)            # 0x1c <demo_init+0x1c>
+		0000000000000018:  R_X86_64_PC32	.bss-0x4
+      1c: 89 c6                        	movl	%eax, %esi
+      1e: 31 c0                        	xorl	%eax, %eax
+      20: e8 00 00 00 00               	callq	0x25 <demo_init+0x25>
+		0000000000000021:  R_X86_64_PLT32	printk-0x4
+      25: 31 c0                        	xorl	%eax, %eax
+      27: 48 83 c4 08                  	addq	$0x8, %rsp
+      2b: c3                           	retq
+
+Disassembly of section .exit.text:
+
+0000000000000000 <demo_exit>:
+       0: f3 0f 1e fa                  	endbr64
+       4: 8b 35 00 00 00 00            	movl	(%rip), %esi            # 0xa <demo_exit+0xa>
+		0000000000000006:  R_X86_64_PC32	.bss-0x4
+       a: 48 c7 c7 00 00 00 00         	movq	$0x0, %rdi
+		000000000000000d:  R_X86_64_32S	.rodata.str1.1+0x10
+      11: 31 c0                        	xorl	%eax, %eax
+      13: e9 00 00 00 00               	jmp	0x18 <demo_exit+0x18>
+		0000000000000014:  R_X86_64_PLT32	printk-0x4

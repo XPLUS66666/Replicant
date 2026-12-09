@@ -1,0 +1,129 @@
+
+demo-mingw-x86_64.obj:	file format coff-x86-64
+
+Sections:
+Idx Name                            Size     VMA              Type
+  0 .text                           000000c0 0000000000000000 TEXT
+  1 .data                           00000000 0000000000000000 DATA
+  2 .bss                            00000010 0000000000000000 BSS
+  3 .xdata                          00000028 0000000000000000 DATA
+  4 .pdata                          00000048 0000000000000000 DATA
+  5 .rdata                          00000040 0000000000000000 DATA
+  6 .rdata$zzz                      00000020 0000000000000000 DATA
+  7 .rdata$.refptr.external_counter 00000010 0000000000000000 DATA
+
+SYMBOL TABLE:
+[ 0](sec -2)(fl 0x00)(ty   0)(scl  67) (nx 1) 0x00000000 .file
+AUX demo.c
+[ 2](sec  1)(fl 0x00)(ty  20)(scl   3) (nx 1) 0x00000000 square
+AUX scnlen 0x0 nreloc 0 nlnno 0 checksum 0x0 assoc 0 comdat 0
+[ 4](sec  1)(fl 0x00)(ty  20)(scl   3) (nx 0) 0x00000010 negate
+[ 5](sec  1)(fl 0x00)(ty  20)(scl   2) (nx 0) 0x00000020 add_scaled
+[ 6](sec  8)(fl 0x00)(ty   0)(scl   3) (nx 1) 0x00000000 .rdata$.refptr.external_counter
+AUX scnlen 0x8 nreloc 1 nlnno 0 checksum 0x0 assoc 0 comdat 2
+[ 8](sec  1)(fl 0x00)(ty  20)(scl   2) (nx 0) 0x00000050 apply
+[ 9](sec  1)(fl 0x00)(ty  20)(scl   2) (nx 0) 0x00000070 greeting
+[10](sec  1)(fl 0x00)(ty  20)(scl   2) (nx 0) 0x00000090 make_buffer
+[11](sec  1)(fl 0x00)(ty   0)(scl   3) (nx 1) 0x00000000 .text
+AUX scnlen 0xb9 nreloc 10 nlnno 0 checksum 0x0 assoc 0 comdat 0
+[13](sec  2)(fl 0x00)(ty   0)(scl   3) (nx 1) 0x00000000 .data
+AUX scnlen 0x0 nreloc 0 nlnno 0 checksum 0x0 assoc 0 comdat 0
+[15](sec  3)(fl 0x00)(ty   0)(scl   3) (nx 1) 0x00000000 .bss
+AUX scnlen 0x4 nreloc 0 nlnno 0 checksum 0x0 assoc 0 comdat 0
+[17](sec  4)(fl 0x00)(ty   0)(scl   3) (nx 1) 0x00000000 .xdata
+AUX scnlen 0x28 nreloc 0 nlnno 0 checksum 0x0 assoc 0 comdat 0
+[19](sec  5)(fl 0x00)(ty   0)(scl   3) (nx 1) 0x00000000 .pdata
+AUX scnlen 0x48 nreloc 18 nlnno 0 checksum 0x0 assoc 0 comdat 0
+[21](sec  6)(fl 0x00)(ty   0)(scl   3) (nx 1) 0x00000000 .rdata
+AUX scnlen 0x40 nreloc 2 nlnno 0 checksum 0x0 assoc 0 comdat 0
+[23](sec  7)(fl 0x00)(ty   0)(scl   3) (nx 1) 0x00000000 .rdata$zzz
+AUX scnlen 0x14 nreloc 0 nlnno 0 checksum 0x0 assoc 0 comdat 0
+[25](sec  8)(fl 0x00)(ty   0)(scl   2) (nx 0) 0x00000000 .refptr.external_counter
+[26](sec  3)(fl 0x00)(ty   0)(scl   2) (nx 0) 0x00000000 shared_total
+[27](sec  6)(fl 0x00)(ty   0)(scl   2) (nx 0) 0x00000030 operations
+[28](sec  0)(fl 0x00)(ty  20)(scl   2) (nx 0) 0x00000000 report_value
+[29](sec  0)(fl 0x00)(ty  20)(scl   2) (nx 0) 0x00000000 puts
+[30](sec  0)(fl 0x00)(ty  20)(scl   2) (nx 0) 0x00000000 malloc
+[31](sec  0)(fl 0x00)(ty   0)(scl   2) (nx 0) 0x00000000 external_counter
+
+Disassembly of section .text:
+
+0000000000000000 <square>:
+       0: 0f af c9                     	imull	%ecx, %ecx
+       3: 89 c8                        	movl	%ecx, %eax
+       5: c3                           	retq
+       6: 66 2e 0f 1f 84 00 00 00 00 00	nopw	%cs:(%rax,%rax)
+
+0000000000000010 <negate>:
+      10: 89 c8                        	movl	%ecx, %eax
+      12: f7 d8                        	negl	%eax
+      14: c3                           	retq
+      15: 66 66 2e 0f 1f 84 00 00 00 00 00     	nopw	%cs:(%rax,%rax)
+
+0000000000000020 <add_scaled>:
+      20: 56                           	pushq	%rsi
+      21: 53                           	pushq	%rbx
+      22: 48 83 ec 28                  	subq	$0x28, %rsp
+      26: 89 cb                        	movl	%ecx, %ebx
+      28: 89 d6                        	movl	%edx, %esi
+      2a: e8 00 00 00 00               	callq	0x2f <add_scaled+0xf>
+		000000000000002b:  IMAGE_REL_AMD64_REL32	report_value
+      2f: 48 8b 15 00 00 00 00         	movq	(%rip), %rdx            # 0x36 <add_scaled+0x16>
+		0000000000000032:  IMAGE_REL_AMD64_REL32	.refptr.external_counter
+      36: 8d 04 dd 00 00 00 00         	leal	(,%rbx,8), %eax
+      3d: 29 d8                        	subl	%ebx, %eax
+      3f: 8d 44 06 03                  	leal	0x3(%rsi,%rax), %eax
+      43: 03 02                        	addl	(%rdx), %eax
+      45: 48 83 c4 28                  	addq	$0x28, %rsp
+      49: 5b                           	popq	%rbx
+      4a: 5e                           	popq	%rsi
+      4b: c3                           	retq
+      4c: 0f 1f 40 00                  	nopl	(%rax)
+
+0000000000000050 <apply>:
+      50: 01 15 00 00 00 00            	addl	%edx, (%rip)            # 0x56 <apply+0x6>
+		0000000000000052:  IMAGE_REL_AMD64_REL32	.bss
+      56: 89 c8                        	movl	%ecx, %eax
+      58: 89 d1                        	movl	%edx, %ecx
+      5a: 48 8d 15 30 00 00 00         	leaq	0x30(%rip), %rdx        # 0x91 <make_buffer+0x1>
+		000000000000005d:  IMAGE_REL_AMD64_REL32	.rdata
+      61: 83 e0 01                     	andl	$0x1, %eax
+      64: 48 ff 24 c2                  	jmpq	*(%rdx,%rax,8)
+      68: 0f 1f 84 00 00 00 00 00      	nopl	(%rax,%rax)
+
+0000000000000070 <greeting>:
+      70: 48 83 ec 28                  	subq	$0x28, %rsp
+      74: 48 8d 0d 00 00 00 00         	leaq	(%rip), %rcx            # 0x7b <greeting+0xb>
+		0000000000000077:  IMAGE_REL_AMD64_REL32	.rdata
+      7b: e8 00 00 00 00               	callq	0x80 <greeting+0x10>
+		000000000000007c:  IMAGE_REL_AMD64_REL32	puts
+      80: 48 8d 05 10 00 00 00         	leaq	0x10(%rip), %rax        # 0x97 <make_buffer+0x7>
+		0000000000000083:  IMAGE_REL_AMD64_REL32	.rdata
+      87: 48 83 c4 28                  	addq	$0x28, %rsp
+      8b: c3                           	retq
+      8c: 0f 1f 40 00                  	nopl	(%rax)
+
+0000000000000090 <make_buffer>:
+      90: 53                           	pushq	%rbx
+      91: 48 83 ec 20                  	subq	$0x20, %rsp
+      95: e8 00 00 00 00               	callq	0x9a <make_buffer+0xa>
+		0000000000000096:  IMAGE_REL_AMD64_REL32	malloc
+      9a: 48 89 c3                     	movq	%rax, %rbx
+      9d: 48 85 c0                     	testq	%rax, %rax
+      a0: 74 09                        	je	0xab <make_buffer+0x1b>
+      a2: 48 89 d8                     	movq	%rbx, %rax
+      a5: 48 83 c4 20                  	addq	$0x20, %rsp
+      a9: 5b                           	popq	%rbx
+      aa: c3                           	retq
+      ab: 48 8d 0d 15 00 00 00         	leaq	0x15(%rip), %rcx        # 0xc7 <make_buffer+0x37>
+		00000000000000ae:  IMAGE_REL_AMD64_REL32	.rdata
+      b2: e8 00 00 00 00               	callq	0xb7 <make_buffer+0x27>
+		00000000000000b3:  IMAGE_REL_AMD64_REL32	puts
+      b7: eb e9                        	jmp	0xa2 <make_buffer+0x12>
+      b9: 90                           	nop
+      ba: 90                           	nop
+      bb: 90                           	nop
+      bc: 90                           	nop
+      bd: 90                           	nop
+      be: 90                           	nop
+      bf: 90                           	nop

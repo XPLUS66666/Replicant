@@ -1,0 +1,23 @@
+
+big-gcc-medium.o:	file format elf64-x86-64
+
+Disassembly of section .text:
+
+0000000000000000 <touch>:
+       0: f3 0f 1e fa                  	endbr64
+       4: 53                           	pushq	%rbx
+       5: 89 fb                        	movl	%edi, %ebx
+       7: e8 00 00 00 00               	callq	0xc <touch+0xc>
+		0000000000000008:  R_X86_64_PLT32	report-0x4
+       c: 48 63 d3                     	movslq	%ebx, %rdx
+       f: 48 8d 05 00 00 00 00         	leaq	(%rip), %rax            # 0x16 <touch+0x16>
+		0000000000000012:  R_X86_64_GOTPC32	_GLOBAL_OFFSET_TABLE_-0x4
+      16: 83 c3 01                     	addl	$0x1, %ebx
+      19: 48 b9 00 00 00 00 00 00 00 00	movabsq	$0x0, %rcx
+		000000000000001b:  R_X86_64_GOTOFF64	big_table
+      23: 48 63 db                     	movslq	%ebx, %rbx
+      26: 48 01 c8                     	addq	%rcx, %rax
+      29: c6 04 10 01                  	movb	$0x1, (%rax,%rdx)
+      2d: 0f be 04 18                  	movsbl	(%rax,%rbx), %eax
+      31: 5b                           	popq	%rbx
+      32: c3                           	retq

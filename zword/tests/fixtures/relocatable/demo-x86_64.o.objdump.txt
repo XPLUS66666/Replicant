@@ -1,0 +1,79 @@
+
+demo-x86_64.o:	file format elf64-x86-64
+
+Disassembly of section .text:
+
+0000000000000000 <square>:
+       0: f3 0f 1e fa                  	endbr64
+       4: 0f af ff                     	imull	%edi, %edi
+       7: 89 f8                        	movl	%edi, %eax
+       9: c3                           	retq
+       a: 66 0f 1f 44 00 00            	nopw	(%rax,%rax)
+
+0000000000000010 <negate>:
+      10: f3 0f 1e fa                  	endbr64
+      14: 89 f8                        	movl	%edi, %eax
+      16: f7 d8                        	negl	%eax
+      18: c3                           	retq
+      19: 0f 1f 80 00 00 00 00         	nopl	(%rax)
+
+0000000000000020 <add_scaled>:
+      20: f3 0f 1e fa                  	endbr64
+      24: 55                           	pushq	%rbp
+      25: 89 f5                        	movl	%esi, %ebp
+      27: 53                           	pushq	%rbx
+      28: 89 fb                        	movl	%edi, %ebx
+      2a: 48 83 ec 08                  	subq	$0x8, %rsp
+      2e: e8 00 00 00 00               	callq	0x33 <add_scaled+0x13>
+		000000000000002f:  R_X86_64_PLT32	report_value-0x4
+      33: 8d 04 dd 00 00 00 00         	leal	(,%rbx,8), %eax
+      3a: 29 d8                        	subl	%ebx, %eax
+      3c: 8d 44 05 03                  	leal	0x3(%rbp,%rax), %eax
+      40: 03 05 00 00 00 00            	addl	(%rip), %eax            # 0x46 <add_scaled+0x26>
+		0000000000000042:  R_X86_64_PC32	external_counter-0x4
+      46: 48 83 c4 08                  	addq	$0x8, %rsp
+      4a: 5b                           	popq	%rbx
+      4b: 5d                           	popq	%rbp
+      4c: c3                           	retq
+      4d: 0f 1f 00                     	nopl	(%rax)
+
+0000000000000050 <apply>:
+      50: f3 0f 1e fa                  	endbr64
+      54: 89 f8                        	movl	%edi, %eax
+      56: 48 8d 15 00 00 00 00         	leaq	(%rip), %rdx            # 0x5d <apply+0xd>
+		0000000000000059:  R_X86_64_PC32	operations-0x4
+      5d: 01 35 00 00 00 00            	addl	%esi, (%rip)            # 0x63 <apply+0x13>
+		000000000000005f:  R_X86_64_PC32	shared_total-0x4
+      63: 89 f7                        	movl	%esi, %edi
+      65: 83 e0 01                     	andl	$0x1, %eax
+      68: ff 24 c2                     	jmpq	*(%rdx,%rax,8)
+      6b: 0f 1f 44 00 00               	nopl	(%rax,%rax)
+
+0000000000000070 <greeting>:
+      70: f3 0f 1e fa                  	endbr64
+      74: 48 83 ec 08                  	subq	$0x8, %rsp
+      78: 48 8d 3d 00 00 00 00         	leaq	(%rip), %rdi            # 0x7f <greeting+0xf>
+		000000000000007b:  R_X86_64_PC32	.LC0-0x4
+      7f: e8 00 00 00 00               	callq	0x84 <greeting+0x14>
+		0000000000000080:  R_X86_64_PLT32	puts-0x4
+      84: 48 8d 05 00 00 00 00         	leaq	(%rip), %rax            # 0x8b <greeting+0x1b>
+		0000000000000087:  R_X86_64_PC32	.LC1-0x4
+      8b: 48 83 c4 08                  	addq	$0x8, %rsp
+      8f: c3                           	retq
+
+0000000000000090 <make_buffer>:
+      90: f3 0f 1e fa                  	endbr64
+      94: 53                           	pushq	%rbx
+      95: e8 00 00 00 00               	callq	0x9a <make_buffer+0xa>
+		0000000000000096:  R_X86_64_PLT32	malloc-0x4
+      9a: 48 89 c3                     	movq	%rax, %rbx
+      9d: 48 85 c0                     	testq	%rax, %rax
+      a0: 74 05                        	je	0xa7 <make_buffer+0x17>
+      a2: 48 89 d8                     	movq	%rbx, %rax
+      a5: 5b                           	popq	%rbx
+      a6: c3                           	retq
+      a7: 48 8d 3d 00 00 00 00         	leaq	(%rip), %rdi            # 0xae <make_buffer+0x1e>
+		00000000000000aa:  R_X86_64_PC32	.LC2-0x4
+      ae: e8 00 00 00 00               	callq	0xb3 <make_buffer+0x23>
+		00000000000000af:  R_X86_64_PLT32	puts-0x4
+      b3: eb ed                        	jmp	0xa2 <make_buffer+0x12>
